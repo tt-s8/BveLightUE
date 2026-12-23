@@ -5,7 +5,7 @@
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SceneComponent.h"
-#include "HeadMountedDisplayFunctionLibrary.h"
+#include "Kismet/HeadMountedDisplayFunctionLibrary.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 
