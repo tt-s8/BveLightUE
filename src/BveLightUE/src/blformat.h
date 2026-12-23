@@ -205,6 +205,14 @@ struct Light {
 //   BveLightUE.<pid>.panelfence            a fence the BVE side signals after each panel picture;
 //                                        Control::panels announces them as images[] does the pictures
 //
+// The VR instrument HUD (version 18, docs/VR.md): Control::hud, written by the BVE side about ten
+// times a second while -BveVR is in [UE] Args, read by the application for its text board. The
+// speed, the position and the clock come from the ATS plugin's Elapse arguments (atshook.cpp);
+// the next stop and the speed limit are worked out from the map and the station list the scenario
+// loads (scenario.cpp: Station[key].Put, SpeedLimit.Begin/End). A field whose flag is not set is
+// not known (no ATS plugin, no station ahead, no limit in force) and the application shows "--".
+// hud.seq is odd while the block is being rewritten and even when it is whole (as settingsSeq).
+//
 // Resource stream: Control::resWrite / resRead count bytes since the start and only grow; a
 // record starts at (position % resCapacity) and never wraps - REC_PAD fills the end of the ring.
 // Every record occupies a multiple of 8 bytes there.
@@ -244,7 +252,7 @@ struct Light {
 // started with (BveLink.cpp EngineAdapterIndex; -1 = it does not see that adapter) and
 // appResult = APP_WRONG_ADAPTER, and ends with kExitWrongAdapter. A LUID is one number here: LowPart in the
 // low 32 bits, HighPart in the high ones.
-constexpr uint32_t kLinkVersion = 17;
+constexpr uint32_t kLinkVersion = 18;
 constexpr uint32_t kAnswerSinceVersion = 12;  // the first version with Control::appLinkVersion / appResult
 constexpr int kExitLinkVersion = 23;  // exit code of the application: the link version is not its own
 constexpr int kExitWrongAdapter = 24;  // exit code of the application: its device is on another adapter than BVE's
@@ -280,6 +288,31 @@ struct ImageCamera {
     uint32_t pad;
     double view[16];     // world -> view, Unreal's (row vectors, centimetres), without jitter
     double proj[16];     // view -> clip, Unreal's (reversed Z, infinite far plane), without jitter
+};
+
+enum HudFlags : uint32_t {
+    HUD_SPEED = 1,       // speedKmh / locationM / timeMs are the ATS plugin's latest
+    HUD_NEXT_STOP = 2,   // nextStopDistM and station[] (the next Station.Put ahead)
+    HUD_STOP_TIMES = 4,  // arrSec / depSec of that stop (-1 each: not in the station list)
+    HUD_LIMIT = 8,       // speedLimitKmh is in force here (SpeedLimit.Begin without its End)
+    HUD_NEXT_LIMIT = 16, // nextLimitDistM / nextLimitKmh: the next SpeedLimit.Begin ahead
+    HUD_AFTER = 32,      // afterStation[] / afterArrSec: the stop after the next one
+};
+struct HudInfo {
+    uint32_t seq;           // odd while being rewritten, even when whole; 0 = never written
+    uint32_t flags;         // HudFlags
+    float speedKmh;
+    float nextStopDistM;    // to the next stop position, metres (negative once passed, briefly)
+    double locationM;       // position along the track, metres
+    int32_t timeMs;         // time of day, milliseconds
+    float speedLimitKmh;
+    float nextLimitDistM;
+    float nextLimitKmh;
+    int32_t arrSec, depSec; // scheduled arrival / departure at the next stop, seconds of the day
+    int32_t afterArrSec;
+    uint32_t pad;
+    char station[64];       // next stop's name, UTF-8
+    char afterStation[64];  // the stop after it, UTF-8
 };
 
 struct Control {
@@ -327,6 +360,8 @@ struct Control {
     uint32_t panelLatest;      // written by BVE: index of the panel picture written last
     ImageInfo panels[kImageCount];  // written by BVE: frameSeq = the BVE frame the panel was drawn in,
                                // fenceValue on the panel fence (the picture is complete once it reaches it)
+    // ---- the VR instrument HUD (version 18, see above)
+    HudInfo hud;               // written by BVE while -BveVR is in [UE] Args
 };
 static_assert(sizeof(Control) <= kControlBytes, "Control must fit its shared block");
 
@@ -347,7 +382,7 @@ struct FrameSlot {
 // Both sides compile this header, so these hold for both. A change of any record or of Control fails
 // here: raise kLinkVersion (records of the scene file: kVersion as well) and write the new numbers
 // below together with the new version; the versions are part of the checks for that reason.
-static_assert(kLinkVersion == 17 && kVersion == 6, "layout changed? raise the version(s) and update the sizes below");
+static_assert(kLinkVersion == 18 && kVersion == 6, "layout changed? raise the version(s) and update the sizes below");
 static_assert(sizeof(FileHeader) == 8 && sizeof(RecordHeader) == 8, "file and record headers");
 static_assert(sizeof(Texture) == 24 && sizeof(Mesh) == 20 && sizeof(Material) == 56, "Texture / Mesh / Material records");
 static_assert(sizeof(Instance) == 80 && sizeof(Light) == 80, "Instance / Light (follow the Frame in a frame slot)");
@@ -361,7 +396,9 @@ static_assert(offsetof(Control, appLinkVersion) == 5360 && offsetof(Control, app
               "Control: the version answer keeps its offsets from kAnswerSinceVersion on; later fields go after it");
 static_assert(offsetof(Control, adapterLuid) == 5368 && offsetof(Control, appAdapterIndex) == 5384,
               "Control: the graphics adapter (version 16)");
-static_assert(offsetof(Control, panelWanted) == 5392 && offsetof(Control, panels) == 5400 && sizeof(Control) == 5464,
+static_assert(offsetof(Control, panelWanted) == 5392 && offsetof(Control, panels) == 5400,
               "Control: the cab panel (version 17)");
+static_assert(sizeof(HudInfo) == 184 && offsetof(Control, hud) == 5464 && sizeof(Control) == 5648,
+              "Control: the VR instrument HUD (version 18)");
 
 }  // namespace blf

@@ -7,6 +7,11 @@
 // premultiplied panel picture (Tint alpha/gain and a dark backing board), and Quest controller
 // driving: the motion controllers are polled through the player controller's input state and
 // turned into BVE key presses with SendInput (the focus is on the BVE window).
+// Phase 2.2: the toggle cycles cab panel -> instrument HUD (speed, clock, next stop and its
+// times, distance to the stop, speed limit; Control::hud from the d3d9 side, drawn as text on a
+// canvas board) -> hidden; the triggers are the main driving controls (hold: notches repeat,
+// faster the deeper and longer they are held); DLSS super resolution scales both eyes (the
+// BveDLSS view extension takes a two-view family, one Streamline viewport per eye).
 //
 // On only with -BveVR on the command line (the [UE] Args of bvelightue.ini, without
 // -RenderOffscreen). Without it nothing here runs and the application behaves as before.
@@ -38,7 +43,7 @@ namespace BveVr
 
 	/** Every frame (after the other features): retries enabling the HMD while it is not up yet
 	 *  (the headset may connect after the application starts), recentres once when it first comes
-	 *  up, recentres on F12, toggles the cab panel on F11, polls the Quest controllers and sends
+	 *  up, recentres on F12, cycles the board on F11, polls the Quest controllers and sends
 	 *  the mapped keys to BVE, and takes the newest panel picture from BVE. The keys are polled
 	 *  with GetAsyncKeyState because the focus is on the BVE window, not on this application's. */
 	void Tick(const FBveFeatureState& State);

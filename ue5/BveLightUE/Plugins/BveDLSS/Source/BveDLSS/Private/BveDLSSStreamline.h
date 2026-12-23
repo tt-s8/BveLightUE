@@ -37,6 +37,11 @@ namespace BveStreamline
 		uint32 OutputState = 0;  // ... and of the output
 		FIntPoint InputSize = FIntPoint::ZeroValue;
 		FIntPoint OutputSize = FIntPoint::ZeroValue;
+		// Which Streamline viewport this is: 0 for the mono view / left eye, 1 for the right eye
+		// (VR, docs/VR.md). Each eye keeps its own DLSS history in its own viewport; the two eyes
+		// of one frame share the frame token (FrameIndex, the engine's frame counter).
+		uint32 Viewport = 0;
+		uint32 FrameIndex = 0;  // 0: count up here (one Evaluate per frame)
 		EMode Mode = EMode::Off;
 		float PreExposure = 1.f;
 		bool bReset = false;
@@ -68,7 +73,9 @@ namespace BveStreamline
 	// refused the frame (logged, not every frame).
 	bool Evaluate(const FFrame& Frame);
 	// RHI thread, once per frame after Evaluate: Streamline's end of frame (its Present hooks: frame
-	// count, freeing what is no longer used), which a swap chain's Present would otherwise run
+	// count, freeing what is no longer used), which a swap chain's Present would otherwise run.
+	// With two eyes Evaluate is called twice for one frame; EndFrame is then deferred until the
+	// next frame's first Evaluate (or Shutdown), so it still runs once per frame.
 	void EndFrame();
 	// Graphics memory DLSS holds for the viewport (0 when not known)
 	uint64 EstimatedVramBytes();

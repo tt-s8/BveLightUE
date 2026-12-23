@@ -575,6 +575,12 @@ private:
     // ---- sun by the time of day (docs/SUN.md)
     void sunByTime(blf::Frame& fr);
     void ensureScenario();
+    // The VR instrument HUD (docs/VR.md, blformat.h Control::hud): the speed, position and clock
+    // from the ATS plugin and the next stop / speed limit from the scenario, about ten times a
+    // second while -BveVR is in [UE] Args. Called from ensureScenario (every scene frame).
+    void writeVrHud();
+    double hudNextAt_ = 0;   // nowSec() of the next HUD write
+    uint32_t hudSeq_ = 0;
     // The heading window (BveLightUESettings.dll, Heading.cs): what it is to ask for after a scenario load
     // (BveLightUE_HeadingAsk), and the heading it got, taken over while BVE runs (BveLightUE_HeadingAnswer).
     void publishHeadingAsk();

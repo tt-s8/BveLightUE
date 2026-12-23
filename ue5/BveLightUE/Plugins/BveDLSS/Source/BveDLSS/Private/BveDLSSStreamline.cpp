@@ -65,7 +65,11 @@ namespace
 	FPresentBefore* p_PresentBefore = nullptr;
 	FPresentAfter* p_PresentAfter = nullptr;
 
-	const sl::ViewportHandle GViewport{0u};
+	// One viewport per eye (VR, docs/VR.md): 0 = mono / left, 1 = right. Each keeps its own DLSS
+// history; the frame token is shared by the two eyes of a frame.
+const sl::ViewportHandle GViewports[2] = {sl::ViewportHandle{0u}, sl::ViewportHandle{1u}};
+bool bEndFramePending = false;  // an Evaluate happened since the last EndFrame (RHI thread only)
+void RunEndFrame();
 	// Our own project id (no NVIDIA application id): the same as d3d9.dll's (src/BveLightUE/src/streamline.cpp)
 	const char GProjectId[] = "6b0f7d1e-3c52-4c8e-9a51-2f6e0b9d4a17";
 
@@ -314,9 +318,23 @@ bool Evaluate(const FFrame& F)
 	{
 		return false;
 	}
+	if (F.FrameIndex != 0)
+	{
+		// the first eye of a new frame: the previous frame ends here, once (both eyes of a frame
+		// carry the same FrameIndex, so the second eye does not end it early)
+		static uint32 CurrentFrameIndex = 0;
+		if (F.FrameIndex != CurrentFrameIndex)
+		{
+			if (bEndFramePending)
+			{
+				RunEndFrame();
+			}
+			CurrentFrameIndex = F.FrameIndex;
+		}
+	}
 	static uint32 FrameIndex = 0;
 	sl::FrameToken* Token = nullptr;
-	const uint32 Index = ++FrameIndex;
+	const uint32 Index = F.FrameIndex != 0 ? F.FrameIndex : ++FrameIndex;
 	sl::Result R = p_slGetNewFrameToken(Token, &Index);
 	if (R != sl::Result::eOk || !Token)
 	{
@@ -349,7 +367,8 @@ bool Evaluate(const FFrame& F)
 	C.orthographicProjection = sl::Boolean::eFalse;
 	C.motionVectorsDilated = sl::Boolean::eFalse;
 	C.motionVectorsJittered = sl::Boolean::eFalse;
-	R = p_slSetConstants(C, *Token, GViewport);
+	const sl::ViewportHandle& Viewport = GViewports[F.Viewport < 2 ? F.Viewport : 0];
+	R = p_slSetConstants(C, *Token, Viewport);
 	if (R != sl::Result::eOk)
 	{
 		Failed(TEXT("slSetConstants"), R);
@@ -365,7 +384,7 @@ bool Evaluate(const FFrame& F)
 	O.colorBuffersHDR = sl::Boolean::eTrue;
 	// DLSS measures the exposure itself: the engine's eye adaptation is in a form of its own
 	O.useAutoExposure = sl::Boolean::eTrue;
-	R = p_slDLSSSetOptions(GViewport, O);
+	R = p_slDLSSSetOptions(Viewport, O);
 	if (R != sl::Result::eOk)
 	{
 		Failed(TEXT("slDLSSSetOptions"), R);
@@ -384,18 +403,20 @@ bool Evaluate(const FFrame& F)
 		sl::ResourceTag(&Motion, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilEvaluate, &In),
 		sl::ResourceTag(&Output, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &Out),
 	};
-	const sl::BaseStructure* Inputs[] = {&GViewport, &Tags[0], &Tags[1], &Tags[2], &Tags[3]};
+	const sl::BaseStructure* Inputs[] = {&Viewport, &Tags[0], &Tags[1], &Tags[2], &Tags[3]};
 	R = p_slEvaluateFeature(sl::kFeatureDLSS, *Token, Inputs, UE_ARRAY_COUNT(Inputs), reinterpret_cast<sl::CommandBuffer*>(F.CommandList));
 	if (R != sl::Result::eOk)
 	{
 		Failed(TEXT("slEvaluateFeature (DLSS)"), R);
 		return false;
 	}
+	bEndFramePending = true;
 	return true;
 }
 
-void EndFrame()
+void RunEndFrame()
 {
+	bEndFramePending = false;
 	if (!bSupported)
 	{
 		return;
@@ -410,6 +431,12 @@ void EndFrame()
 	}
 }
 
+void EndFrame()
+{
+	// Deferred while frames keep coming (see Evaluate); the module calls this after each
+	// Evaluate as before, and Shutdown runs the last one.
+}
+
 uint64 EstimatedVramBytes()
 {
 	if (!bSupported)
@@ -417,19 +444,21 @@ uint64 EstimatedVramBytes()
 		return 0;
 	}
 	sl::DLSSState S{};
-	return p_slDLSSGetState(GViewport, S) == sl::Result::eOk ? S.estimatedVRAMUsageInBytes : 0;
+	return p_slDLSSGetState(GViewports[0], S) == sl::Result::eOk ? S.estimatedVRAMUsageInBytes : 0;
 }
 
 void FreeResources()
 {
 	if (bSupported)
 	{
-		p_slFreeResources(sl::kFeatureDLSS, GViewport);
+		p_slFreeResources(sl::kFeatureDLSS, GViewports[0]);
+		p_slFreeResources(sl::kFeatureDLSS, GViewports[1]);
 	}
 }
 
 void Shutdown()
 {
+	RunEndFrame();
 	if (bLoaded)
 	{
 		const sl::Result R = p_slShutdown();

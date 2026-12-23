@@ -86,6 +86,7 @@ void UeLink::ensureScenario() {
             else
                 log("sun by time of day: off (%s)", scn_.sunFromRoute ? "BveLightUE.Sun = route" : "the scenario has no BveLightUE.Heading");
             log("signals: %s", scn_.signalsFrom.empty() ? "no signal list" : scn_.signalsFrom.c_str());
+            if (config().vrMode) log("vr hud: %s", scn_.hudFrom.empty() ? "no stops or speed limits read" : scn_.hudFrom.c_str());
             log("trains: %s", scn_.trainsFrom.empty() ? "the map names no train files" : scn_.trainsFrom.c_str());
             trainCarFiles_.clear();
             trainCarParts_ = trainCarPartsLogged_ = 0;
@@ -98,6 +99,67 @@ void UeLink::ensureScenario() {
         }
     }
     applyHeadingAnswer();
+    writeVrHud();
+}
+
+// The VR instrument HUD (docs/VR.md): see uelink.h. The next stop is the first Station.Put more
+// than 5 m ahead (so the one just left does not stay "next" while standing at it, and the
+// distance counts down through zero as the train reaches the stop position). The speed limit in
+// force is the last SpeedLimit.Begin not yet ended; the next limit is the next Begin ahead. The
+// signal aspects' limits are not known here and are not shown.
+void UeLink::writeVrHud() {
+    if (!ctrl_ || !config().vrMode) return;
+    const double now = nowSec();
+    if (now < hudNextAt_) return;
+    hudNextAt_ = now + 0.1;
+    blf::HudInfo hud{};
+    const AtsClock ck = atsClock();
+    if (ck.valid) {
+        hud.flags |= blf::HUD_SPEED;
+        hud.speedKmh = ck.speed;
+        hud.locationM = ck.location;
+        hud.timeMs = ck.timeMs;
+        const auto& stops = scn_.stops;
+        size_t next = stops.size();
+        for (size_t i = 0; i < stops.size(); ++i)
+            if (stops[i].dist > ck.location - 5.0) { next = i; break; }
+        auto putName = [](char* dst, const std::wstring& name) {
+            const std::string utf8 = narrow(name);
+            const size_t n = std::min(utf8.size(), size_t(63));
+            memcpy(dst, utf8.data(), n);
+            dst[n] = 0;
+        };
+        if (next < stops.size()) {
+            hud.flags |= blf::HUD_NEXT_STOP;
+            hud.nextStopDistM = float(stops[next].dist - ck.location);
+            putName(hud.station, stops[next].name);
+            hud.arrSec = int32_t(stops[next].arrSec);
+            hud.depSec = int32_t(stops[next].depSec);
+            if (stops[next].arrSec >= 0 || stops[next].depSec >= 0) hud.flags |= blf::HUD_STOP_TIMES;
+            if (next + 1 < stops.size()) {
+                hud.flags |= blf::HUD_AFTER;
+                putName(hud.afterStation, stops[next + 1].name);
+                hud.afterArrSec = int32_t(stops[next + 1].arrSec);
+            }
+        }
+        double inForce = -1;
+        for (const auto& mark : scn_.speedLimits) {
+            if (mark.dist <= ck.location) {
+                inForce = mark.kmh;
+            } else if (mark.kmh > 0 && !(hud.flags & blf::HUD_NEXT_LIMIT)) {
+                hud.flags |= blf::HUD_NEXT_LIMIT;
+                hud.nextLimitDistM = float(mark.dist - ck.location);
+                hud.nextLimitKmh = float(mark.kmh);
+            }
+        }
+        if (inForce > 0) {
+            hud.flags |= blf::HUD_LIMIT;
+            hud.speedLimitKmh = float(inForce);
+        }
+    }
+    hud.seq = ++hudSeq_ * 2 - 1;  // odd while writing
+    ctrl_->hud = hud;
+    ctrl_->hud.seq = hud.seq + 1;  // even: whole
 }
 
 // ---------------------------------------------------------------- the heading window

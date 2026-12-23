@@ -411,7 +411,7 @@ bool isAbsolute(const std::wstring& p) {
 // quoted text as written. Statements end with ';'; '#' and "//" start a comment up to the end of the
 // line. Once the start cannot become one of kWanted (the many Structure[...].Put lines), the rest of
 // the statement is only skipped.
-const char* const kWanted[] = {"include", "structure.load(", "signal.load(", "station.load(", "train.add(", "train[", "curve.", "legacy.", "$", "distance",
+const char* const kWanted[] = {"include", "structure.load(", "signal.load(", "station.load(", "station[", "speedlimit.", "train.add(", "train[", "curve.", "legacy.", "$", "distance",
                                "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "(", "-", "+"};
 const int kWantedCount = (int)(sizeof kWanted / sizeof kWanted[0]);
 
@@ -628,6 +628,10 @@ struct MapWalk {
     size_t keptBytes = 0;
     std::vector<std::wstring> structureLists;  // every Structure.Load, in the order the statements come
     std::wstring signalList, stationList;      // the last Signal.Load / Station.Load
+    // For the VR instrument HUD (docs/VR.md): Station[key].Put and SpeedLimit.Begin/End with the
+    // distance they stand at, in the order the walk meets them (sorted by distance at the end).
+    std::vector<std::pair<double, std::wstring>> stationPuts;
+    std::vector<SpeedLimitMark> speedLimits;
     std::wstring rootDir;                      // the folder of the map the scenario names (the walk starts there)
     std::vector<std::wstring> trainFiles;      // the files Train.Add / Train[key].Load name, normalised, each once
     bool trainsLimited = false;                // more than kMaxTrainFiles: the rest was not noted
@@ -710,6 +714,32 @@ void mapStatement(MapWalk& st, const std::wstring& stmt, const std::wstring& dir
         if (k == 0) st.structureLists.push_back(file);
         else if (k == 1) st.signalList = file;
         else st.stationList = file;
+        return;
+    }
+    // The VR instrument HUD (docs/VR.md): where the stops are and where the speed limit changes.
+    // Station[key].Put(door, margin1, margin2) puts the stop at the current distance; the key is
+    // a value like any other ('a' + $n), ending at the first ']' outside quotes.
+    if (stmt.compare(0, 8, L"station[") == 0) {
+        size_t i = 8;
+        for (bool quote = false; i < stmt.size() && (quote || stmt[i] != L']'); ++i)
+            if (stmt[i] == L'\'') quote = !quote;
+        if (stmt.compare(i, 6, L"].put(") == 0) {
+            std::wstring key;
+            if (nameOf(stmt.substr(8, i - 8), true, &key) && !key.empty())
+                st.stationPuts.push_back({st.distance, key});
+        }
+        return;
+    }
+    if (stmt.compare(0, 11, L"speedlimit.") == 0) {
+        const size_t open = stmt.find(L'(');
+        const std::wstring name = stmt.substr(11, open == std::wstring::npos ? std::wstring::npos : open - 11);
+        if (name == L"begin" && open != std::wstring::npos) {
+            const std::vector<std::wstring> args = argsOf(stmt, open);
+            if (!args.empty() && eval(args[0], &v) && !v.isStr && v.num > 0)
+                st.speedLimits.push_back({st.distance, v.num});
+        } else if (name == L"end") {
+            st.speedLimits.push_back({st.distance, -1});
+        }
         return;
     }
     // Other trains: Train.Add(trainKey, file, trackKey, direction) and Train[trainKey].Load(file,
@@ -1612,6 +1642,38 @@ ScenarioInfo loadScenarioInfo() {
             }
             // rows without a time (spreadsheet padding, stations passed without a time): look further
         }
+    }
+
+    // The VR instrument HUD's stops and speed limits (docs/VR.md): the map's Station[key].Put
+    // joined with the station list's rows (key, name, arrival, departure, ...), both in distance
+    // order. A Put whose key has no row keeps the key as its name and no times.
+    if (walked) {
+        std::unordered_map<std::wstring, std::vector<std::wstring>> rows;
+        if (!stationList.empty())
+            for (const auto& row : listRows(stationList))
+                if (row.size() > 1) rows[lower(trim(row[0]))] = row;
+        for (const auto& put : walk.stationPuts) {
+            StationStop stop;
+            stop.dist = put.first;
+            stop.key = put.second;
+            stop.name = put.second;
+            const auto row = rows.find(lower(trim(put.second)));
+            if (row != rows.end()) {
+                if (row->second.size() > 1 && !trim(row->second[1]).empty()) stop.name = trim(row->second[1]);
+                double t;
+                if (row->second.size() > 2 && parseTime(row->second[2], &t)) stop.arrSec = t;
+                if (row->second.size() > 3 && parseTime(row->second[3], &t)) stop.depSec = t;
+            }
+            info.stops.push_back(std::move(stop));
+        }
+        std::stable_sort(info.stops.begin(), info.stops.end(),
+                         [](const StationStop& a, const StationStop& b) { return a.dist < b.dist; });
+        info.speedLimits = walk.speedLimits;
+        std::stable_sort(info.speedLimits.begin(), info.speedLimits.end(),
+                         [](const SpeedLimitMark& a, const SpeedLimitMark& b) { return a.dist < b.dist; });
+        char buf[160];
+        snprintf(buf, sizeof buf, "%zu stops, %zu speed limit marks (VR HUD)", info.stops.size(), info.speedLimits.size());
+        info.hudFrom = buf;
     }
 
     // BveLightUE's settings, each key from the first place that has it: the scenario file's comment lines,

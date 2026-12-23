@@ -286,6 +286,8 @@ namespace
 
 		// 2. DLSS
 		BveStreamline::FFrame Frame;
+		Frame.Viewport = View.StereoViewIndex == 1 ? 1u : 0u;  // right eye; mono and left are 0
+		Frame.FrameIndex = uint32(GFrameCounterRenderThread);
 		Frame.InputSize = InSize;
 		Frame.OutputSize = OutSize;
 		Frame.Mode = Mode;
@@ -357,10 +359,22 @@ namespace
 		virtual void SetupView(FSceneViewFamily& InViewFamily, FSceneView& InView) override {}
 		virtual void BeginRenderViewFamily(FSceneViewFamily& InViewFamily) override
 		{
+			// One view, or the two eyes of a headset (VR, docs/VR.md): AddPasses runs per view and
+			// each eye gets its own Streamline viewport, so DLSS scales both eyes. (This used to
+			// refuse anything but one view, which left VR on the engine's TSR.)
 			if (!GEnabled.load() || !BveStreamline::IsSupported() || InViewFamily.GetTemporalUpscalerInterface() != nullptr ||
-				InViewFamily.Views.Num() != 1 || !InViewFamily.EngineShowFlags.PostProcessing || !InViewFamily.EngineShowFlags.AntiAliasing)
+				(InViewFamily.Views.Num() != 1 && InViewFamily.Views.Num() != 2) ||
+				!InViewFamily.EngineShowFlags.PostProcessing || !InViewFamily.EngineShowFlags.AntiAliasing)
 			{
 				return;
+			}
+			if (InViewFamily.Views.Num() == 2)
+			{
+				static std::atomic<bool> bToldStereo{false};
+				if (!bToldStereo.exchange(true))
+				{
+					UE_LOG(LogBveDLSS, Display, TEXT("installed DLSS: stereo view family (VR) - scaling both eyes"));
+				}
 			}
 			const FSceneView* V = InViewFamily.Views[0];
 			// the game's own view only: scene captures and reflection captures keep the engine's way

@@ -59,6 +59,20 @@ struct TrackTurns {
     double at(double dist) const;
 };
 
+// One stop of the route (the VR instrument HUD, docs/VR.md): where the map puts it
+// (Station[key].Put at that distance) and what the station list says of it. arrSec / depSec are
+// seconds of the day, -1 when the list has no such time (a passing station, or no list row).
+struct StationStop {
+    double dist = 0;        // metres along the track
+    std::wstring key, name;
+    double arrSec = -1, depSec = -1;
+};
+// One SpeedLimit.Begin (kmh > 0) or SpeedLimit.End (kmh = -1) of the map, at its distance.
+struct SpeedLimitMark {
+    double dist = 0;
+    double kmh = -1;
+};
+
 struct ScenarioInfo {
     Rules rules;                  // of the scenario, the map and bvelightue-rules.ini, in that order
     std::string rulesFrom;
@@ -107,6 +121,13 @@ struct ScenarioInfo {
     std::string trainsFrom;       // the train files read and what was found in them, for the log
     TrackTurns turns;             // empty when the map has no curves (or could not be read)
     std::string turnsFrom;        // what was read and skipped, for the log
+    // For the VR instrument HUD (docs/VR.md), in distance order: the stops the map puts
+    // (Station[key].Put, named and timed from the station list) and its speed limit marks
+    // (SpeedLimit.Begin/End). Empty when the map has none (or could not be read). The signal
+    // aspects' limits (Section.SetSpeedLimit) are not in here: which aspect shows is not known.
+    std::vector<StationStop> stops;
+    std::vector<SpeedLimitMark> speedLimits;
+    std::string hudFrom;          // what was found, for the log
 };
 
 void installFileHook();

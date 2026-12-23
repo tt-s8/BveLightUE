@@ -7,7 +7,10 @@
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SceneComponent.h"
+#include "CanvasItem.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/Canvas.h"
+#include "Engine/CanvasRenderTarget2D.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 #include "GameFramework/PlayerController.h"
@@ -18,6 +21,8 @@
 #include "MeshDescription.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Misc/Paths.h"
+#include "Styling/SlateTypes.h"  // FSlateFontInfo (the HUD text, drawn from a system font file)
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
 
@@ -58,28 +63,44 @@ UMaterialInstanceDynamic* PanelMaterial = nullptr;
 UTexture2D* PanelTexture = nullptr;   // held here: copies into it may be in flight (CopyLatestPanel)
 FIntPoint PanelTextureSize = FIntPoint::ZeroValue;
 bool bPanelShown = false;        // a panel picture has arrived
-bool bPanelUserVisible = true;   // F11 / left grip toggles this
+// What stands in front of the eye point (phase 2.2): the cab panel, the instrument HUD (text),
+// or nothing. F11 / left grip cycles panel -> HUD -> hidden -> panel.
+enum class EVrBoard : int32 { Panel = 0, Hud = 1, Hidden = 2 };
+EVrBoard BoardMode = EVrBoard::Panel;
 bool bPanelKeyWasDown = false;
 int32 PanelToggleVk = 0x7A;      // F11; -BlVrPanelKey=<virtual-key code>, 0 = no key
 
+UStaticMeshComponent* HudBoard = nullptr;
+UStaticMesh* BoardMesh = nullptr;          // the 1x1 quad both boards share (SetupPanel makes it)
+UMaterialInterface* BoardParent = nullptr; // M_Bve_Unlit_Translucent_2S
+UCanvasRenderTarget2D* HudTarget = nullptr;
+FString HudText;                 // what the HUD board shows now (rebuilt at 10 Hz in TickHud)
+double HudNextTextAt = 0.0;
+
 void ApplyPanelVisibility()
 {
-	const bool bVisible = bPanelShown && bPanelUserVisible;
+	const bool bPanel = bPanelShown && BoardMode == EVrBoard::Panel;
 	if (PanelBoard)
 	{
-		PanelBoard->SetVisibility(bVisible);
+		PanelBoard->SetVisibility(bPanel);
 	}
 	if (PanelBacking)
 	{
-		PanelBacking->SetVisibility(bVisible);
+		PanelBacking->SetVisibility(bPanel);
+	}
+	if (HudBoard)
+	{
+		HudBoard->SetVisibility(BoardMode == EVrBoard::Hud);
 	}
 }
 
 void TogglePanel(const TCHAR* Why)
 {
-	bPanelUserVisible = !bPanelUserVisible;
+	BoardMode = BoardMode == EVrBoard::Panel ? EVrBoard::Hud
+		: BoardMode == EVrBoard::Hud ? EVrBoard::Hidden : EVrBoard::Panel;
 	ApplyPanelVisibility();
-	UE_LOG(LogBveVr, Display, TEXT("vr: cab panel %s (%s)"), bPanelUserVisible ? TEXT("shown") : TEXT("hidden"), Why);
+	UE_LOG(LogBveVr, Display, TEXT("vr: board %s (%s)"),
+		BoardMode == EVrBoard::Panel ? TEXT("cab panel") : BoardMode == EVrBoard::Hud ? TEXT("instrument HUD") : TEXT("hidden"), Why);
 }
 
 void SetupPanel(FBveFeatureState& State)
@@ -143,6 +164,7 @@ void SetupPanel(FBveFeatureState& State)
 	FStaticMeshOperations::ComputeTriangleTangentsAndNormals(MD);
 	FStaticMeshOperations::ComputeTangentsAndNormals(MD, EComputeNTBsFlags::Normals | EComputeNTBsFlags::Tangents);
 	UStaticMesh* Mesh = NewObject<UStaticMesh>(State.Owner, NAME_None, RF_Transient);
+	BoardMesh = Mesh;
 	FStaticMaterial Slot(nullptr, TEXT("M0"));
 	Slot.UVChannelData = FMeshUVChannelInfo(1.f);
 	Mesh->GetStaticMaterials().Add(Slot);
@@ -162,6 +184,7 @@ void SetupPanel(FBveFeatureState& State)
 		UE_LOG(LogBveVr, Warning, TEXT("vr: panel material missing - no cab panel in the headset"));
 		return;
 	}
+	BoardParent = Parent;
 	PanelMaterial = UMaterialInstanceDynamic::Create(Parent, State.Owner);
 	PanelMaterial->SetVectorParameterValue(TEXT("Tint"), FLinearColor(PanelGain, PanelGain, PanelGain, PanelAlpha));
 	PanelBoard = NewObject<UStaticMeshComponent>(State.Camera);
@@ -258,22 +281,218 @@ void TickPanel(const FBveFeatureState& State)
 		ApplyPanelVisibility();
 	}
 }
+// ---- the instrument HUD (phase 2.2, docs/VR.md) ----
+// A text board in place of the cab panel (the middle of the F11 cycle): speed, clock, next stop
+// with its scheduled times and the distance to it, the speed limit in force and the next one.
+// The numbers come from BVE through Control::hud (blformat.h, written by the d3d9 side from the
+// ATS plugin and the map/station list); what is not known shows as "--". The text is drawn into a
+// canvas render target with a Japanese system font file (the project has no font asset; the
+// engine's default would draw station names through a Chinese-style fallback). -BlVrHudDist=,
+// -BlVrHudWidth=, -BlVrHudDrop=, -BlVrHudTilt= (cm/degrees, as the panel's), -BlVrHud=0 (none).
+constexpr int32 kHudTexW = 1024, kHudTexH = 640;
+
+FSlateFontInfo HudFont(float Size)
+{
+	static FString FontPath;
+	static bool bLooked = false;
+	if (!bLooked)
+	{
+		bLooked = true;
+		const TCHAR* Candidates[] = {TEXT("C:/Windows/Fonts/YuGothM.ttc"), TEXT("C:/Windows/Fonts/meiryo.ttc"),
+			TEXT("C:/Windows/Fonts/msgothic.ttc"), TEXT("C:/Windows/Fonts/BIZ-UDGothicR.ttc")};
+		for (const TCHAR* C : Candidates)
+		{
+			if (FPaths::FileExists(C))
+			{
+				FontPath = C;
+				break;
+			}
+		}
+		UE_LOG(LogBveVr, Display, TEXT("vr: HUD font %s"), FontPath.IsEmpty() ? TEXT("(engine default)") : *FontPath);
+	}
+	if (!FontPath.IsEmpty())
+	{
+		return FSlateFontInfo(FontPath, int32(Size));
+	}
+	return FSlateFontInfo(Size);  // the engine default (Japanese through its fallback)
+}
+
+void DrawHud(UCanvas* Canvas, int32 Width, int32 Height)
+{
+	if (!Canvas)
+	{
+		return;
+	}
+	// a dark, mostly opaque ground so the text reads against any scenery
+	FCanvasTileItem Ground(FVector2D(0, 0), FVector2D(Width, Height), FLinearColor(0.02f, 0.03f, 0.05f, 0.88f));
+	Ground.BlendMode = SE_BLEND_Translucent;
+	Canvas->DrawItem(Ground);
+	TArray<FString> Lines;
+	HudText.ParseIntoArrayLines(Lines);
+	float Y = 28.f;
+	for (int32 I = 0; I < Lines.Num(); ++I)
+	{
+		const float Size = I == 0 ? 92.f : 44.f;  // the speed first and largest
+		FCanvasTextItem Item(FVector2D(40.f, Y), FText::FromString(Lines[I]), HudFont(Size),
+			I == 0 ? FLinearColor(1.f, 1.f, 1.f, 1.f) : FLinearColor(0.85f, 0.92f, 1.f, 1.f));
+		Item.EnableShadow(FLinearColor(0.f, 0.f, 0.f, 0.9f));
+		Canvas->DrawItem(Item);
+		Y += Size * 1.45f;
+	}
+}
+
+void SetupHud(FBveFeatureState& State)
+{
+	int32 HudOn = 1;
+	FParse::Value(FCommandLine::Get(), TEXT("-BlVrHud="), HudOn);
+	if (!HudOn || !State.Camera || !State.Camera->GetRootComponent() || !BoardMesh || !BoardParent)
+	{
+		return;
+	}
+	float Distance = 65.f, Width = 62.f, Drop = 16.f, Tilt = 12.f;
+	FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudDist="), Distance);
+	FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudWidth="), Width);
+	FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudDrop="), Drop);
+	FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudTilt="), Tilt);
+	Distance = FMath::Clamp(Distance, 20.f, 300.f);
+	Width = FMath::Clamp(Width, 20.f, 300.f);
+	HudTarget = UCanvasRenderTarget2D::CreateCanvasRenderTarget2D(State.World, UCanvasRenderTarget2D::StaticClass(), kHudTexW, kHudTexH);
+	if (!HudTarget)
+	{
+		return;
+	}
+	HudTarget->ClearColor = FLinearColor(0.f, 0.f, 0.f, 0.f);
+	HudTarget->OnCanvasRenderTargetUpdate.AddLambda([](UCanvas* Canvas, int32 W, int32 H) { DrawHud(Canvas, W, H); });
+	HudTarget->UpdateResource();
+	UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(BoardParent, State.Owner);
+	Material->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.f, 1.f, 1.f, 1.f));
+	Material->SetTextureParameterValue(TEXT("Tex"), HudTarget);
+	HudBoard = NewObject<UStaticMeshComponent>(State.Camera);
+	HudBoard->SetMobility(EComponentMobility::Movable);
+	HudBoard->SetStaticMesh(BoardMesh);
+	HudBoard->SetMaterial(0, Material);
+	HudBoard->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	HudBoard->SetCanEverAffectNavigation(false);
+	HudBoard->SetCastShadow(false);
+	HudBoard->SetReceivesDecals(false);
+	HudBoard->SetupAttachment(State.Camera->GetRootComponent());
+	HudBoard->SetRelativeLocation(FVector(Distance, 0.f, -Drop));
+	HudBoard->SetRelativeRotation(FRotator(-Tilt, 0.f, 0.f));
+	HudBoard->SetRelativeScale3D(FVector(1.f, Width, Width * float(kHudTexH) / float(kHudTexW)));
+	HudBoard->SetVisibility(false);
+	HudBoard->RegisterComponent();
+	UE_LOG(LogBveVr, Display, TEXT("vr: instrument HUD board %.0f cm ahead, %.0f cm wide, drop %.0f cm, tilt %.0f deg"),
+		Distance, Width, Drop, Tilt);
+}
+
+FString HudClock(int32 Sec)
+{
+	if (Sec < 0)
+	{
+		return TEXT("--:--:--");
+	}
+	return FString::Printf(TEXT("%02d:%02d:%02d"), Sec / 3600, (Sec / 60) % 60, Sec % 60);
+}
+
+void TickHud(const FBveFeatureState& State)
+{
+	if (!HudBoard || !HudTarget || BoardMode != EVrBoard::Hud)
+	{
+		return;
+	}
+	const double Now = FPlatformTime::Seconds();
+	if (Now < HudNextTextAt)
+	{
+		return;
+	}
+	HudNextTextAt = Now + 0.1;  // 10 Hz: the numbers change no faster than they can be read
+	blf::HudInfo Hud{};
+	bool bHave = false;
+	if (State.Link && State.Link->Control)
+	{
+		// seq odd = being rewritten: take the block only when it is whole and unchanged across
+		const uint32 Seq1 = State.Link->Control->hud.seq;
+		if (Seq1 != 0 && (Seq1 & 1) == 0)
+		{
+			Hud = State.Link->Control->hud;
+			bHave = State.Link->Control->hud.seq == Seq1;
+		}
+	}
+	FString Text;
+	if (!bHave || !(Hud.flags & blf::HUD_SPEED))
+	{
+		Text = TEXT("-- km/h\n速度・位置を取得できません\n(ATSプラグインなし?)");
+	}
+	else
+	{
+		Text = FString::Printf(TEXT("%.0f km/h    %s"), Hud.speedKmh, *HudClock(Hud.timeMs / 1000));
+		if (Hud.flags & blf::HUD_NEXT_STOP)
+		{
+			const FString Name = FString(UTF8_TO_TCHAR(Hud.station));
+			Text += FString::Printf(TEXT("\n次は %s  あと %.0f m"), *Name, Hud.nextStopDistM);
+			if (Hud.flags & blf::HUD_STOP_TIMES)
+			{
+				Text += FString::Printf(TEXT("\n着 %s  発 %s"), *HudClock(Hud.arrSec), *HudClock(Hud.depSec));
+			}
+			// the stop position as a mark: how far short of / past the target, once close
+			if (Hud.nextStopDistM < 300.f)
+			{
+				Text += Hud.nextStopDistM >= 0.f
+					? FString::Printf(TEXT("\n停止位置まで %.1f m"), Hud.nextStopDistM)
+					: FString::Printf(TEXT("\n停止位置を %.1f m 過ぎています"), -Hud.nextStopDistM);
+			}
+			if (Hud.flags & blf::HUD_AFTER)
+			{
+				Text += FString::Printf(TEXT("\nその次 %s  着 %s"), UTF8_TO_TCHAR(Hud.afterStation), *HudClock(Hud.afterArrSec));
+			}
+		}
+		else
+		{
+			Text += TEXT("\n次の停車駅 --");
+		}
+		if (Hud.flags & blf::HUD_LIMIT)
+		{
+			Text += FString::Printf(TEXT("\n制限 %.0f km/h"), Hud.speedLimitKmh);
+		}
+		else
+		{
+			Text += TEXT("\n制限 --");
+		}
+		if (Hud.flags & blf::HUD_NEXT_LIMIT)
+		{
+			Text += FString::Printf(TEXT("  (%.0f m先 %.0f km/h)"), Hud.nextLimitDistM, Hud.nextLimitKmh);
+		}
+	}
+	if (Text != HudText)
+	{
+		HudText = Text;
+		HudTarget->UpdateResource();  // redraws through OnCanvasRenderTargetUpdate
+	}
+}
+
 // ---- Quest controller driving (phase 2.1, docs/VR.md) ----
 // The motion controllers are polled through the player controller's input state (the OpenXR
 // plug-in reports them as the MotionController_* keys) and turned into BVE key presses with
 // SendInput: the keyboard focus is on the BVE window, so the keys go there. If BVE runs as
 // administrator and this application does not, Windows blocks the injection (UIPI) - run both
 // at the same level. Nothing here runs without -BveVR, and -BlVrController=0 turns it off.
-// Default mapping (BVE's default keys; one-handle unless -BlVrOneHandle=0):
-//   right stick up/down   Z / A          power notch up / toward neutral
-//   left stick down/up    Q / A          brake notch up / toward neutral (one-handle)
-//                         . / ,          brake notch up / down (two-handle, -BlVrOneHandle=0)
-//   right trigger (hold)  Enter          horn
-//   left trigger (hold)   Space          ATS acknowledgement
-//   A / B                 Up / Down      reverser forward / backward
-//   X / Y                 Delete / End   safety-system reset (as the vehicle defines them)
-//   left grip             (internal)     cab panel shown/hidden, like F11
-//   right grip            (internal)     recentre, like F12
+// Default mapping (BVE's default keys; one-handle unless -BlVrOneHandle=0). The triggers are
+// the main driving controls (phase 2.2): hold one and the notches keep coming, faster the
+// deeper it is pressed and the longer it is held - a handful of notches at once, as asked.
+//   right trigger (hold)  Z            power notch up, repeating (analog: depth = speed)
+//   left trigger (hold)   Q / .        brake notch up, repeating (one-/two-handle)
+//   right stick up/down   Z / A        power notch up / toward neutral, repeating
+//   left stick down/up    Q / A        brake notch up / toward neutral (one-handle)
+//                         . / ,        brake notch up / down (two-handle, -BlVrOneHandle=0)
+//   A (hold)              Enter        horn
+//   B (hold)              Space        ATS acknowledgement
+//   X / Y                 Up / Down    reverser forward / backward
+//   right/left stick click Delete/End  safety-system reset (as the vehicle defines them)
+//   left grip             (internal)   board cycle: cab panel -> instrument HUD -> hidden
+//   right grip            (internal)   recentre, like F12
+// Holding a grip while a stick is over repeats at the fastest rate from the start.
+// Repeat timing: -BlVrRepeatStart=<sec> (first interval, 0.20), -BlVrRepeatMin=<sec> (fastest,
+// 0.045), -BlVrRepeatAccel=<sec> (held time to reach the fastest, 0.9).
 // Each BVE key can be changed: -BlVrKeyPowerUp=Z -BlVrKeyPowerDown=A -BlVrKeyBrakeUp=Q
 // -BlVrKeyBrakeDown=A -BlVrKeyHorn=Enter -BlVrKeyAts=Space -BlVrKeyReverserF=Up
 // -BlVrKeyReverserB=Down -BlVrKeyReset1=Delete -BlVrKeyReset2=End (a letter/digit, or Enter,
@@ -290,8 +509,13 @@ struct FControllerKeys
 };
 FControllerKeys ControllerKeys;
 bool bControllerSeen = false;
-double NextStickAt[2] = {0.0, 0.0};       // right, left: next notch repeat (FPlatformTime::Seconds)
-bool bButtonWasDown[8] = {};               // A, B, X, Y, left grip, right grip, right trigger, left trigger
+double NextStickAt[2] = {0.0, 0.0};       // right, left stick: next notch repeat
+double StickHeldSince[2] = {0.0, 0.0};
+double NextTriggerAt[2] = {0.0, 0.0};     // right (power), left (brake) trigger
+double TriggerHeldSince[2] = {0.0, 0.0};
+float RepeatStart = 0.20f, RepeatMin = 0.045f, RepeatAccel = 0.9f;  // -BlVrRepeat...= (seconds)
+// A, B, X, Y, left grip, right grip, right stick click, left stick click
+bool bButtonWasDown[8] = {};
 struct FPendingKeyUp { WORD Vk; double At; };
 TArray<FPendingKeyUp> PendingKeyUps;
 
@@ -384,6 +608,12 @@ void TickController(const FBveFeatureState& State)
 		K.ReverserB = ParseVk(TEXT("-BlVrKeyReverserB="), K.ReverserB);
 		K.Reset1 = ParseVk(TEXT("-BlVrKeyReset1="), K.Reset1);
 		K.Reset2 = ParseVk(TEXT("-BlVrKeyReset2="), K.Reset2);
+		FParse::Value(FCommandLine::Get(), TEXT("-BlVrRepeatStart="), RepeatStart);
+		FParse::Value(FCommandLine::Get(), TEXT("-BlVrRepeatMin="), RepeatMin);
+		FParse::Value(FCommandLine::Get(), TEXT("-BlVrRepeatAccel="), RepeatAccel);
+		RepeatStart = FMath::Clamp(RepeatStart, 0.03f, 1.f);
+		RepeatMin = FMath::Clamp(RepeatMin, 0.02f, RepeatStart);
+		RepeatAccel = FMath::Clamp(RepeatAccel, 0.1f, 5.f);
 		if (K.bEnabled)
 		{
 			UE_LOG(LogBveVr, Display, TEXT("vr: controller driving on (%s handle; -BlVrController=0 turns it off)"),
@@ -411,25 +641,58 @@ void TickController(const FBveFeatureState& State)
 	}
 	const float RightY = PC->GetInputAnalogKeyState(EKeys::MotionController_Right_Thumbstick_Y);
 	const float LeftY = PC->GetInputAnalogKeyState(EKeys::MotionController_Left_Thumbstick_Y);
+	const float TriggerAxis[2] = {
+		PC->GetInputAnalogKeyState(EKeys::MotionController_Right_TriggerAxis),
+		PC->GetInputAnalogKeyState(EKeys::MotionController_Left_TriggerAxis)};
 	const bool Buttons[8] = {
-		PC->IsInputKeyDown(EKeys::MotionController_Right_FaceButton1),   // A
-		PC->IsInputKeyDown(EKeys::MotionController_Right_FaceButton2),   // B
-		PC->IsInputKeyDown(EKeys::MotionController_Left_FaceButton1),    // X
-		PC->IsInputKeyDown(EKeys::MotionController_Left_FaceButton2),    // Y
+		PC->IsInputKeyDown(EKeys::MotionController_Right_FaceButton1),   // A: horn (hold)
+		PC->IsInputKeyDown(EKeys::MotionController_Right_FaceButton2),   // B: ATS (hold)
+		PC->IsInputKeyDown(EKeys::MotionController_Left_FaceButton1),    // X: reverser forward
+		PC->IsInputKeyDown(EKeys::MotionController_Left_FaceButton2),    // Y: reverser backward
 		PC->IsInputKeyDown(EKeys::MotionController_Left_Grip1),
 		PC->IsInputKeyDown(EKeys::MotionController_Right_Grip1),
-		PC->IsInputKeyDown(EKeys::MotionController_Right_Trigger) ||
-			PC->GetInputAnalogKeyState(EKeys::MotionController_Right_TriggerAxis) > 0.5f,
-		PC->IsInputKeyDown(EKeys::MotionController_Left_Trigger) ||
-			PC->GetInputAnalogKeyState(EKeys::MotionController_Left_TriggerAxis) > 0.5f};
+		PC->IsInputKeyDown(EKeys::MotionController_Right_Thumbstick),    // click: reset 1
+		PC->IsInputKeyDown(EKeys::MotionController_Left_Thumbstick)};    // click: reset 2
 	if (!bControllerSeen &&
-		(FMath::Abs(RightY) > 0.1f || FMath::Abs(LeftY) > 0.1f || Buttons[0] || Buttons[1] || Buttons[2] ||
-			Buttons[3] || Buttons[4] || Buttons[5] || Buttons[6] || Buttons[7]))
+		(FMath::Abs(RightY) > 0.1f || FMath::Abs(LeftY) > 0.1f || TriggerAxis[0] > 0.1f || TriggerAxis[1] > 0.1f ||
+			Buttons[0] || Buttons[1] || Buttons[2] || Buttons[3] || Buttons[4] || Buttons[5] || Buttons[6] || Buttons[7]))
 	{
 		bControllerSeen = true;
 		UE_LOG(LogBveVr, Display, TEXT("vr: controller input received"));
 	}
-	// Sticks: one notch at once past the dead zone, then repeats while held (faster fully over).
+	// The repeat interval while a control is held: starts at RepeatStart, reaches RepeatMin after
+	// RepeatAccel seconds held, and is scaled by how far the control is over (Depth 0..1 past the
+	// dead zone): fully over is the fastest from the start. Holding a grip forces the fastest.
+	const bool bGripBoost = Buttons[4] || Buttons[5];
+	auto RepeatInterval = [&](double HeldSince, float Depth) {
+		const float Held = float(Now - HeldSince);
+		float Interval = FMath::Lerp(RepeatStart, RepeatMin, FMath::Clamp(Held / RepeatAccel, 0.f, 1.f));
+		Interval *= FMath::Lerp(1.6f, 0.55f, FMath::Clamp(Depth, 0.f, 1.f));
+		return double(bGripBoost ? RepeatMin : FMath::Max(Interval, RepeatMin));
+	};
+	// Triggers, the main driving controls: hold for notch after notch (right = power, left =
+	// brake). One notch at once past the dead zone, then repeats, faster the deeper and longer.
+	const WORD TriggerVk[2] = {K.PowerUp, K.BrakeUp};
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		const float Axis = TriggerAxis[Side];
+		if (Axis < 0.25f)
+		{
+			NextTriggerAt[Side] = 0.0;
+			TriggerHeldSince[Side] = 0.0;
+			continue;
+		}
+		if (TriggerHeldSince[Side] == 0.0)
+		{
+			TriggerHeldSince[Side] = Now;
+		}
+		if (Now >= NextTriggerAt[Side])
+		{
+			TapKey(TriggerVk[Side]);
+			NextTriggerAt[Side] = Now + RepeatInterval(TriggerHeldSince[Side], (Axis - 0.25f) / 0.75f);
+		}
+	}
+	// Sticks: the same repeating, both ways (toward neutral included).
 	const float StickY[2] = {RightY, LeftY};
 	const WORD StickUp[2] = {K.PowerUp, K.BrakeDown};
 	const WORD StickDown[2] = {K.PowerDown, K.BrakeUp};
@@ -439,19 +702,32 @@ void TickController(const FBveFeatureState& State)
 		if (FMath::Abs(Y) < 0.55f)
 		{
 			NextStickAt[Side] = 0.0;
+			StickHeldSince[Side] = 0.0;
 			continue;
+		}
+		if (StickHeldSince[Side] == 0.0)
+		{
+			StickHeldSince[Side] = Now;
 		}
 		if (Now >= NextStickAt[Side])
 		{
 			TapKey(Y > 0.f ? StickUp[Side] : StickDown[Side]);
-			NextStickAt[Side] = Now + (FMath::Abs(Y) > 0.9f ? 0.12 : 0.22);
+			NextStickAt[Side] = Now + RepeatInterval(StickHeldSince[Side], (FMath::Abs(Y) - 0.55f) / 0.45f);
 		}
 	}
-	// Buttons: taps on the press edge, except the triggers, which hold their key while held.
+	// Buttons: A/B hold their key (horn / ATS), X/Y and the stick clicks tap on the press edge.
+	if (Buttons[0] != bButtonWasDown[0])
+	{
+		SendKey(K.Horn, Buttons[0]);
+	}
+	if (Buttons[1] != bButtonWasDown[1])
+	{
+		SendKey(K.Ats, Buttons[1]);
+	}
 	const WORD TapVk[4] = {K.ReverserF, K.ReverserB, K.Reset1, K.Reset2};
 	for (int32 I = 0; I < 4; ++I)
 	{
-		if (Buttons[I] && !bButtonWasDown[I])
+		if (Buttons[2 + I] && !bButtonWasDown[2 + I])
 		{
 			TapKey(TapVk[I]);
 		}
@@ -463,14 +739,6 @@ void TickController(const FBveFeatureState& State)
 	if (Buttons[5] && !bButtonWasDown[5])
 	{
 		Recenter(TEXT("right grip"));
-	}
-	if (Buttons[6] != bButtonWasDown[6])
-	{
-		SendKey(K.Horn, Buttons[6]);
-	}
-	if (Buttons[7] != bButtonWasDown[7])
-	{
-		SendKey(K.Ats, Buttons[7]);
 	}
 	for (int32 I = 0; I < 8; ++I)
 	{
@@ -522,6 +790,17 @@ void BveVr::Setup(FBveFeatureState& State)
 		}
 	}
 	SetupPanel(State);
+	SetupHud(State);
+	{
+		// DLSS super resolution in VR (docs/VR.md): BveSettings turns it on from -BlDlss= as usual
+		// and the BveDLSS view extension now scales both eyes; say so here so the log shows
+		// whether it was asked for. Frame generation stays off in VR (the d3d9 side forces it).
+		FString Dlss;
+		FParse::Value(FCommandLine::Get(), TEXT("-BlDlss="), Dlss);
+		UE_LOG(LogBveVr, Display, TEXT("vr: DLSS super resolution %s (look for 'DLSS ... on' and 'stereo view family' in the log)"),
+			Dlss.IsEmpty() || Dlss.Equals(TEXT("off"), ESearchCase::IgnoreCase) ? TEXT("not asked for (-BlDlss= is empty/off)")
+				: *FString::Printf(TEXT("asked for ('%s')"), *Dlss));
+	}
 	UE_LOG(LogBveVr, Display, TEXT("vr: -BveVR given, HMD %s"),
 		UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayEnabled() ? TEXT("enabled") : TEXT("not up yet (retrying)"));
 }
@@ -533,7 +812,8 @@ void BveVr::Tick(const FBveFeatureState& State)
 		return;
 	}
 	TickPanel(State);  // also while the HMD is not up yet: the board is ready when it comes up
-	// F11: cab panel shown/hidden (polled like F12; -BlVrPanelKey= changes or disables it).
+	TickHud(State);
+	// F11: cycle cab panel -> instrument HUD -> hidden (polled like F12; -BlVrPanelKey= changes it).
 	if (PanelToggleVk > 0)
 	{
 		const bool bPanelKeyDown = (GetAsyncKeyState(PanelToggleVk) & 0x8000) != 0;
