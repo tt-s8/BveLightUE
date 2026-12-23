@@ -1,5 +1,8 @@
 # BveLightUE
 
+> [!IMPORTANT]
+> **これは VR 表示用のフォークです。** [KEIO8000/BveLightUE](https://github.com/KEIO8000/BveLightUE) をフォークし、Quest 3S などの PC VR ヘッドセット（Quest Link / OpenXR）で景色を立体視・ヘッドトラッキングできるようにする実験的な変更を `vr` ブランチで加えています。**このフォークの VR 機能は AI（Muse）が開発したものです。** 上流の作者によるものではなく、上流への問い合わせはしないでください。VR の使い方と制限は [docs/VR.md](docs/VR.md) を読んでください。
+
 **BVE Trainsim 6 用 Unreal Engine 描画アドオン（仮）**
 
 > [!WARNING]
