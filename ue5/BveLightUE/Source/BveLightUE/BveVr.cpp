@@ -383,7 +383,7 @@ void DrawHud(UCanvas* Canvas, int32 Width, int32 Height)
 	// order the batches flush in, so the ground is put well below and the text well above.
 	FCanvasTileItem Ground(FVector2D(0, 0), FVector2D(Width, Height), FLinearColor(0.02f, 0.03f, 0.05f, 1.f));
 	Ground.BlendMode = SE_BLEND_Translucent;
-	Ground.Depth = -10.f;
+	Ground.Z = -10.f;  // FCanvasItem::Z is the depth-sort key (there is no Depth member)
 	Canvas->DrawItem(Ground);
 	TArray<FString> Lines;
 	HudText.ParseIntoArrayLines(Lines);
@@ -412,7 +412,7 @@ void DrawHud(UCanvas* Canvas, int32 Width, int32 Height)
 		FCanvasTextItem Item(FVector2D(40.f, Y), FText::FromString(Lines[I]), Font,
 			I == 0 ? FLinearColor(1.f, 1.f, 1.f, 1.f) : FLinearColor(0.85f, 0.92f, 1.f, 1.f));
 		Item.EnableShadow(FLinearColor(0.f, 0.f, 0.f, 0.9f));
-		Item.Depth = 10.f;  // above the ground tile, whatever the batch order (above)
+		Item.Z = 10.f;  // above the ground tile, whatever the batch order (above)
 		Canvas->DrawItem(Item);
 		Y += Size * 1.45f;
 	}
