@@ -12,7 +12,12 @@
 #include "Engine/Canvas.h"
 #include "Engine/CanvasRenderTarget2D.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/LocalPlayer.h"
 #include "Engine/Texture2D.h"
+#include "EnhancedInputSubsystems.h"  // code-built mapping context for the controllers (below)
+#include "EnhancedPlayerInput.h"
+#include "InputAction.h"
+#include "InputMappingContext.h"
 #include "GameFramework/PlayerController.h"
 #include "HeadMountedDisplayFunctionLibrary.h"  // XRBase module (UE 5.3+)
 #include "InputCoreTypes.h"
@@ -100,6 +105,20 @@ void TogglePanel(const TCHAR* Why)
 	BoardMode = BoardMode == EVrBoard::Panel ? EVrBoard::Hud
 		: BoardMode == EVrBoard::Hud ? EVrBoard::Hidden : EVrBoard::Panel;
 	ApplyPanelVisibility();
+	if (BoardMode == EVrBoard::Hud)
+	{
+		// Redraw at once (the text may be stale from before, and the first draw must not wait
+		// for the text to change), and say so in the log if there is no board to show.
+		HudNextTextAt = 0.0;
+		if (HudTarget)
+		{
+			HudTarget->UpdateResource();
+		}
+		if (!HudBoard)
+		{
+			UE_LOG(LogBveVr, Warning, TEXT("vr: instrument HUD asked for but its board was not made (see the setup lines above; -BlVrHud=0?)"));
+		}
+	}
 	UE_LOG(LogBveVr, Display, TEXT("vr: board %s (%s)"),
 		BoardMode == EVrBoard::Panel ? TEXT("cab panel") : BoardMode == EVrBoard::Hud ? TEXT("instrument HUD") : TEXT("hidden"), Why);
 }
@@ -108,7 +127,7 @@ void SetupPanel(FBveFeatureState& State)
 {
 	int32 PanelOn = 1;
 	FParse::Value(FCommandLine::Get(), TEXT("-BlVrPanel="), PanelOn);
-	if (!PanelOn || !State.Camera || !State.Camera->GetRootComponent())
+	if (!State.Camera || !State.Camera->GetRootComponent())
 	{
 		return;
 	}
@@ -186,6 +205,13 @@ void SetupPanel(FBveFeatureState& State)
 		return;
 	}
 	BoardParent = Parent;
+	if (!PanelOn)
+	{
+		// No cab panel board, but the mesh and material above are shared with the instrument
+		// HUD board (SetupHud), which must still work on its own.
+		UE_LOG(LogBveVr, Display, TEXT("vr: cab panel board off (-BlVrPanel=0); the instrument HUD board is unaffected"));
+		return;
+	}
 	PanelMaterial = UMaterialInstanceDynamic::Create(Parent, State.Owner);
 	PanelMaterial->SetVectorParameterValue(TEXT("Tint"), FLinearColor(PanelGain, PanelGain, PanelGain, PanelAlpha));
 	PanelBoard = NewObject<UStaticMeshComponent>(State.Camera);
@@ -334,8 +360,14 @@ void DrawHud(UCanvas* Canvas, int32 Width, int32 Height)
 	{
 		return;
 	}
+	static bool bDrewOnce = false;
+	if (!bDrewOnce)
+	{
+		bDrewOnce = true;
+		UE_LOG(LogBveVr, Display, TEXT("vr: instrument HUD first drawn (%dx%d)"), Width, Height);
+	}
 	// a dark, mostly opaque ground so the text reads against any scenery
-	FCanvasTileItem Ground(FVector2D(0, 0), FVector2D(Width, Height), FLinearColor(0.02f, 0.03f, 0.05f, 0.88f));
+	FCanvasTileItem Ground(FVector2D(0, 0), FVector2D(Width, Height), FLinearColor(0.02f, 0.03f, 0.05f, 1.f));
 	Ground.BlendMode = SE_BLEND_Translucent;
 	Canvas->DrawItem(Ground);
 	TArray<FString> Lines;
@@ -383,7 +415,12 @@ void SetupHud(FBveFeatureState& State)
 	{
 		return;
 	}
-	HudTarget->ClearColor = FLinearColor(0.f, 0.f, 0.f, 0.f);
+	// Opaque ground from the start: a canvas render target's alpha channel is not written the
+	// way the panel picture's is, so with the translucent board material the whole HUD could
+	// come out invisible (opacity = texture alpha = 0). The HUD board therefore uses the
+	// opaque unlit material below and the ground is drawn fully opaque.
+	HudTarget->ClearColor = FLinearColor(0.02f, 0.03f, 0.05f, 1.f);
+	HudText = TEXT("-- km/h\n速度・位置を取得できません\n(ATSプラグインなし?)");  // shown until TickHud has numbers
 	static UBveVrHudCanvas* HudCanvas = nullptr;
 	if (!HudCanvas)
 	{
@@ -392,7 +429,14 @@ void SetupHud(FBveFeatureState& State)
 	}
 	HudTarget->OnCanvasRenderTargetUpdate.AddDynamic(HudCanvas, &UBveVrHudCanvas::OnHudUpdate);
 	HudTarget->UpdateResource();
-	UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(BoardParent, State.Owner);
+	UMaterialInterface* HudParentMaterial = LoadObject<UMaterialInterface>(nullptr,
+		TEXT("/Game/BVE/Materials/M_Bve_Unlit_Opaque_2S.M_Bve_Unlit_Opaque_2S"));
+	if (!HudParentMaterial)
+	{
+		UE_LOG(LogBveVr, Warning, TEXT("vr: opaque HUD material missing - falling back to the translucent board material"));
+		HudParentMaterial = BoardParent;
+	}
+	UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(HudParentMaterial, State.Owner);
 	Material->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.f, 1.f, 1.f, 1.f));
 	Material->SetTextureParameterValue(TEXT("Tex"), HudTarget);
 	HudBoard = NewObject<UStaticMeshComponent>(State.Camera);
@@ -513,11 +557,20 @@ void TickHud(const FBveFeatureState& State)
 }
 
 // ---- Quest controller driving (phase 2.1, docs/VR.md) ----
-// The motion controllers are polled through the player controller's input state (the OpenXR
-// plug-in reports them as the MotionController_* keys) and turned into BVE key presses with
-// SendInput. The keys only exist as OpenXR actions because Config/DefaultInput.ini maps them
-// (FOpenXRInput::BuildActions builds actions from the declared mappings; unmapped keys are
-// never reported - that was why the controllers did nothing at first). Gamepad-style input is
+// The motion controllers are polled and turned into BVE key presses with SendInput. Three
+// things must line up for the OpenXR plug-in to report them, and each was missing at some
+// point, so all three are now done explicitly:
+//  1. Config/DefaultInput.ini maps every MotionController_* key (legacy mappings), because
+//     FOpenXRInput::BuildActions builds the OpenXR actions from the declared mappings - an
+//     unmapped key gets no action and is never reported.
+//  2. Config/DefaultEngine.ini names the interaction profiles (Oculus Touch first), so the
+//     runtime binds the Quest controllers to those actions.
+//  3. The keys are registered with EKeys if the engine has not (they are not EKeys members in
+//     UE 5.8) and read through a code-built Enhanced Input mapping context, because polling
+//     APlayerController::GetInputAnalogKeyState/IsInputKeyDown alone did not see them on the
+//     real machine (unregistered keys are not tracked in the player input state). The plain
+//     polling is kept as a second source and the two are merged.
+// Gamepad-style input is
 // polled by Slate whether or not this window has the focus (Slate.RequireFocusForGamepadInput
 // defaults to false), so BVE keeping the keyboard focus is fine, and the injected keys go to
 // the BVE window. If BVE runs as
@@ -634,6 +687,102 @@ void TapKey(WORD Vk)
 	PendingKeyUps.Add({Vk, FPlatformTime::Seconds() + 0.06});
 }
 
+
+// Code-built Enhanced Input for the controllers (see the comment above): one action per
+// control, mapped from the MotionController_* keys, added to the local player's subsystem
+// once a player controller exists. No input assets in the project.
+struct FControllerInput
+{
+	bool bTried = false;
+	bool bReady = false;
+	UInputAction* RightTrigger = nullptr;
+	UInputAction* LeftTrigger = nullptr;
+	UInputAction* RightStickY = nullptr;
+	UInputAction* LeftStickY = nullptr;
+	UInputAction* Buttons[8] = {};  // A, B, X, Y, left grip, right grip, right/left stick click
+};
+FControllerInput ControllerInput;
+
+void RegisterControllerKeys()
+{
+	// The MotionController_* keys are not EKeys members in UE 5.8. If nothing else has
+	// registered them, the player input does not track them; register them here (once).
+	static const struct { const TCHAR* Name; bool bAxis; } Keys[] = {
+		{TEXT("MotionController_Right_TriggerAxis"), true},
+		{TEXT("MotionController_Left_TriggerAxis"), true},
+		{TEXT("MotionController_Right_Thumbstick_Y"), true},
+		{TEXT("MotionController_Left_Thumbstick_Y"), true},
+		{TEXT("MotionController_Right_FaceButton1"), false},
+		{TEXT("MotionController_Right_FaceButton2"), false},
+		{TEXT("MotionController_Left_FaceButton1"), false},
+		{TEXT("MotionController_Left_FaceButton2"), false},
+		{TEXT("MotionController_Left_Grip1"), false},
+		{TEXT("MotionController_Right_Grip1"), false},
+		{TEXT("MotionController_Right_Thumbstick"), false},
+		{TEXT("MotionController_Left_Thumbstick"), false}};
+	int32 Registered = 0;
+	for (const auto& K : Keys)
+	{
+		const FKey Key(K.Name);
+		if (!EKeys::GetKeyDetails(Key))
+		{
+			const FKeyDetails::EKeyFlags Flags = K.bAxis
+				? static_cast<FKeyDetails::EKeyFlags>(FKeyDetails::Axis1D | FKeyDetails::FloatAxis | FKeyDetails::GamepadKey)
+				: FKeyDetails::GamepadKey;
+			EKeys::AddKey(FKeyDetails(Key, FText::FromString(K.Name), Flags, TEXT("MotionController")));
+			++Registered;
+		}
+	}
+	UE_LOG(LogBveVr, Display, TEXT("vr: controller keys %s (%d of 12 registered here)"),
+		Registered ? TEXT("registered with EKeys") : TEXT("already registered"), Registered);
+}
+
+void SetupControllerInput(APlayerController* PC)
+{
+	FControllerInput& CI = ControllerInput;
+	if (CI.bTried || !PC)
+	{
+		return;
+	}
+	CI.bTried = true;
+	RegisterControllerKeys();
+	ULocalPlayer* LocalPlayer = PC->GetLocalPlayer();
+	UEnhancedInputLocalPlayerSubsystem* Subsystem =
+		LocalPlayer ? LocalPlayer->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>() : nullptr;
+	if (!Subsystem)
+	{
+		UE_LOG(LogBveVr, Warning, TEXT("vr: no Enhanced Input subsystem (local player %s) - controllers rely on plain key polling"),
+			LocalPlayer ? TEXT("present") : TEXT("missing"));
+		return;
+	}
+	UInputMappingContext* Context = NewObject<UInputMappingContext>();
+	Context->AddToRoot();
+	auto MakeAction = [&](EInputActionValueType Type, const TCHAR* KeyName) {
+		UInputAction* Action = NewObject<UInputAction>();
+		Action->AddToRoot();
+		Action->ValueType = Type;
+		Context->MapKey(Action, FKey(KeyName));
+		return Action;
+	};
+	CI.RightTrigger = MakeAction(EInputActionValueType::Axis1D, TEXT("MotionController_Right_TriggerAxis"));
+	CI.LeftTrigger = MakeAction(EInputActionValueType::Axis1D, TEXT("MotionController_Left_TriggerAxis"));
+	CI.RightStickY = MakeAction(EInputActionValueType::Axis1D, TEXT("MotionController_Right_Thumbstick_Y"));
+	CI.LeftStickY = MakeAction(EInputActionValueType::Axis1D, TEXT("MotionController_Left_Thumbstick_Y"));
+	static const TCHAR* ButtonKeys[8] = {
+		TEXT("MotionController_Right_FaceButton1"), TEXT("MotionController_Right_FaceButton2"),
+		TEXT("MotionController_Left_FaceButton1"), TEXT("MotionController_Left_FaceButton2"),
+		TEXT("MotionController_Left_Grip1"), TEXT("MotionController_Right_Grip1"),
+		TEXT("MotionController_Right_Thumbstick"), TEXT("MotionController_Left_Thumbstick")};
+	for (int32 I = 0; I < 8; ++I)
+	{
+		CI.Buttons[I] = MakeAction(EInputActionValueType::Boolean, ButtonKeys[I]);
+	}
+	Subsystem->AddMappingContext(Context, 100);
+	CI.bReady = true;
+	UE_LOG(LogBveVr, Display, TEXT("vr: controller Enhanced Input context added (player input: %s)"),
+		PC->PlayerInput ? *PC->PlayerInput->GetClass()->GetName() : TEXT("(none)"));
+}
+
 void TickController(const FBveFeatureState& State)
 {
 	FControllerKeys& K = ControllerKeys;
@@ -705,7 +854,7 @@ void TickController(const FBveFeatureState& State)
 	const float TriggerAxis[2] = {
 		PC->GetInputAnalogKeyState(KeyRightTriggerAxis),
 		PC->GetInputAnalogKeyState(KeyLeftTriggerAxis)};
-	const bool Buttons[8] = {
+	bool Buttons[8] = {
 		PC->IsInputKeyDown(KeyRightFace1),   // A: horn (hold)
 		PC->IsInputKeyDown(KeyRightFace2),   // B: ATS (hold)
 		PC->IsInputKeyDown(KeyLeftFace1),    // X: reverser forward
@@ -714,13 +863,35 @@ void TickController(const FBveFeatureState& State)
 		PC->IsInputKeyDown(KeyRightGrip),
 		PC->IsInputKeyDown(KeyRightThumbstick),    // click: reset 1
 		PC->IsInputKeyDown(KeyLeftThumbstick)};    // click: reset 2
+	// Merge the Enhanced Input reading (the primary source; plain polling above is the
+	// fallback): whichever source sees a control wins.
+	SetupControllerInput(PC);
+	float MergedRightY = RightY, MergedLeftY = LeftY;
+	float MergedTrigger[2] = {TriggerAxis[0], TriggerAxis[1]};
+	if (ControllerInput.bReady)
+	{
+		if (UEnhancedPlayerInput* Enhanced = Cast<UEnhancedPlayerInput>(PC->PlayerInput))
+		{
+			auto Axis = [&](UInputAction* Action) { return Enhanced->GetActionValue(Action).Get<float>(); };
+			const float EiRightY = Axis(ControllerInput.RightStickY);
+			const float EiLeftY = Axis(ControllerInput.LeftStickY);
+			if (FMath::Abs(EiRightY) > FMath::Abs(MergedRightY)) { MergedRightY = EiRightY; }
+			if (FMath::Abs(EiLeftY) > FMath::Abs(MergedLeftY)) { MergedLeftY = EiLeftY; }
+			MergedTrigger[0] = FMath::Max(MergedTrigger[0], Axis(ControllerInput.RightTrigger));
+			MergedTrigger[1] = FMath::Max(MergedTrigger[1], Axis(ControllerInput.LeftTrigger));
+			for (int32 I = 0; I < 8; ++I)
+			{
+				Buttons[I] = Buttons[I] || Enhanced->GetActionValue(ControllerInput.Buttons[I]).Get<bool>();
+			}
+		}
+	}
 	if (!bControllerSeen &&
-		(FMath::Abs(RightY) > 0.1f || FMath::Abs(LeftY) > 0.1f || TriggerAxis[0] > 0.1f || TriggerAxis[1] > 0.1f ||
+		(FMath::Abs(MergedRightY) > 0.1f || FMath::Abs(MergedLeftY) > 0.1f || MergedTrigger[0] > 0.1f || MergedTrigger[1] > 0.1f ||
 			Buttons[0] || Buttons[1] || Buttons[2] || Buttons[3] || Buttons[4] || Buttons[5] || Buttons[6] || Buttons[7]))
 	{
 		bControllerSeen = true;
 		UE_LOG(LogBveVr, Display, TEXT("vr: controller input received (right trigger %.2f, left trigger %.2f, right stick Y %.2f, left stick Y %.2f)"),
-			TriggerAxis[0], TriggerAxis[1], RightY, LeftY);
+			MergedTrigger[0], MergedTrigger[1], MergedRightY, MergedLeftY);
 	}
 	if (!bControllerSeen)
 	{
@@ -733,8 +904,13 @@ void TickController(const FBveFeatureState& State)
 		{
 			--WaitingLogsLeft;
 			NextWaitingLogAt = Now + 15.0;
-			UE_LOG(LogBveVr, Display, TEXT("vr: controller input not received yet (right trigger %.2f, left trigger %.2f, right stick Y %.2f, left stick Y %.2f; is the headset worn, the controllers awake and Link connected?)"),
-				TriggerAxis[0], TriggerAxis[1], RightY, LeftY);
+			int32 ButtonMask = 0;
+			for (int32 I = 0; I < 8; ++I) { if (Buttons[I]) { ButtonMask |= 1 << I; } }
+			UE_LOG(LogBveVr, Display, TEXT("vr: controller input not received yet (right trigger %.2f, left trigger %.2f, right stick Y %.2f, left stick Y %.2f, buttons 0x%02x, enhanced input %s, HMD %s connected=%s; is the headset worn, the controllers awake and Link connected?)"),
+				MergedTrigger[0], MergedTrigger[1], MergedRightY, MergedLeftY, ButtonMask,
+				ControllerInput.bReady ? TEXT("ready") : TEXT("not ready"),
+				*UHeadMountedDisplayFunctionLibrary::GetHMDDeviceName(),
+				UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayConnected() ? TEXT("yes") : TEXT("no"));
 		}
 	}
 	// The repeat interval while a control is held: starts at RepeatStart, reaches RepeatMin after
@@ -752,7 +928,7 @@ void TickController(const FBveFeatureState& State)
 	const WORD TriggerVk[2] = {K.PowerUp, K.BrakeUp};
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
-		const float Axis = TriggerAxis[Side];
+		const float Axis = MergedTrigger[Side];
 		if (Axis < 0.25f)
 		{
 			NextTriggerAt[Side] = 0.0;
@@ -770,7 +946,7 @@ void TickController(const FBveFeatureState& State)
 		}
 	}
 	// Sticks: the same repeating, both ways (toward neutral included).
-	const float StickY[2] = {RightY, LeftY};
+	const float StickY[2] = {MergedRightY, MergedLeftY};
 	const WORD StickUp[2] = {K.PowerUp, K.BrakeDown};
 	const WORD StickDown[2] = {K.PowerDown, K.BrakeUp};
 	for (int32 Side = 0; Side < 2; ++Side)

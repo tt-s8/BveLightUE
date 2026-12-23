@@ -106,7 +106,9 @@ $env:UE_ROOT = 'C:\Program Files\Epic Games\UE_5.8'
 ## 設定（bvelightue.ini）
 
 設定ウィンドウ（Ctrl+Shift+F9、または BVE の右クリックメニュー）の「VR」タブで、
-VR 表示の入／切、コントローラー操作とキー割り当て、長押しリピート、運転台パネルと
+VR 表示の入／切、コントローラー操作とキー割り当て（左にコントローラーのボタン・
+操作、右にその操作で BVE に送るキーボードキーを登録する形です。右の欄は一覧から
+選ぶほか直接入力もできます）、長押しリピート、運転台パネルと
 計器 HUD の板の位置・大きさ・濃さを GUI で変更できます。保存すると実際に読まれる
 ini（`%LOCALAPPDATA%\BveLightUE\bvelightue.ini` など）の `[UE] Args` の VR 関連の
 引数だけが書き換わり、ほかの手書きの引数はそのまま残ります。既定値に戻した項目は
@@ -152,7 +154,7 @@ Args=-BveVR -vr -BlVrPanelDist=70 -BlVrPanelWidth=100 -BlVrPanelDrop=12 -BlVrPan
   自動では幅 2560px になる倍率で描きます（ウィンドウがそれより大きければ等倍）。
   1 で従来どおりウィンドウと同じ大きさ、上限は 4 倍かつ各辺 4096px。大きくするほど
   文字は鮮明になりますが、共有テクスチャと描画のコストが増えます
-- `-BlVrPanel=0`: 板を出さない（計器 HUD の板も出ません）
+- `-BlVrPanel=0`: 運転台パネルの板を出さない（計器 HUD の板は出ます）
 
 計器 HUD の板も同じ形で調整できます。運転台パネルの板と違い、計器 HUD は既定で
 頭の動きに追従し、視界の固定位置（正面やや下）に出ます。頭を回しても視界の中で
@@ -296,13 +298,19 @@ Select-String -Path $log -Pattern 'vr:|DLSS' | Select-Object -First 40
   大きさは関係ありません（d3d9.dll 側のログの `shared panel textures` の行で実際の
   解像度を確認できます）。それでもぼやける場合は元のパネル画像の解像度が上限か、
   Link のレンダー解像度が低い可能性があります。
-- **コントローラーが効かない**: UE アプリのログに `vr: controller driving on` と
-  `vr: controller input received` が出ているか確認してください。前者だけなら入力が
-  届いていません（`vr: controller input not received yet ...` が 15 秒ごとに最大 5 回出ます。
-  ヘッドセットを被っているか、コントローラーが起きているか、Link が接続できているか
-  確認してください。OpenXR の入力はセッションがフォーカス状態になるまで届きません）。
-  両方出ていて BVE が反応しない場合は、BVE が管理者実行になっていないか
-  確認してください（上の「管理者実行の注意」）。
+- **コントローラーが効かない**: UE アプリのログ
+  （`%LOCALAPPDATA%\BveLightUE\BveLightUELogs\BveLightUE_ue_*.log`）で次の行を
+  確認してください。`vr: controller driving on`（操作が有効）、
+  `vr: controller keys ...` と `vr: controller Enhanced Input context added`
+  （入力の受け口が用意できたか）、`vr: controller input received`（実際に入力が
+  届いたか）。最後の行が出ない場合は `vr: controller input not received yet ...`
+  が 15 秒ごとに最大 5 回出ます（トリガー・スティックの生値、ボタンの状態、
+  Enhanced Input の用意ができたか、HMD の接続状態を含みます）。その行を控えて
+  ください。あわせて、ヘッドセットを被っているか、コントローラーが起きているか、
+  Link が接続できているか確認してください（OpenXR の入力はセッションがフォーカス
+  状態になるまで届きません）。`controller input received` が出ていて BVE が反応
+  しない場合は、BVE が管理者実行になっていないか確認してください
+  （上の「管理者実行の注意」）。
 - **頭を振ると景色が遅れてついてくる・酔う**: 画質を下げてフレームレートを確保して
   ください（Quality=low、ScreenPercent を下げる、72Hz 固定）。
 
@@ -312,6 +320,10 @@ Select-String -Path $log -Pattern 'vr:|DLSS' | Select-Object -First 40
   確認してください。`not installed` / `not available` の場合は `BveLightUE-DLSS` フォルダと
   ini の DLSS 設定を確認してください。画質設定の ScreenPercent が DLSS の倍率より
   優先される場合があります（DLSS 使用時は ScreenPercent を空にするのがおすすめです）。
+- **計器 HUD にしても何も出ない**: UE アプリのログに
+  `vr: instrument HUD board ...`（板が作られたか）、`vr: board instrument HUD`
+  （F11 で切り替わったか）、`vr: instrument HUD first drawn`（文字が描かれたか）が
+  出ているか確認してください。情報が取れていない場合でも `-- km/h` の板は出ます。
 - **計器 HUD が `--` ばかり**: 車両に ATS プラグインが無いと速度・位置が取れません。
   次の停車駅が出ない場合は d3d9 側ログの `vr hud:` 行で、停車位置が何件読めたか
   確認してください（マップに `Station[key].Put` が無い路線では出ません）。

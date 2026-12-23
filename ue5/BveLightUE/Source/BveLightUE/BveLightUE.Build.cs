@@ -13,7 +13,10 @@ public class BveLightUE : ModuleRules
 			// VR display (BveVr.cpp, docs/VR.md): UHeadMountedDisplayFunctionLibrary, in the
 			// XRBase module since UE 5.3. The OpenXR plug-in itself is enabled in the .uproject;
 			// it is only used with -BveVR.
-			"XRBase" });
+			"XRBase",
+			// VR controller driving (BveVr.cpp): the code-built Enhanced Input mapping context
+			// the Quest controllers are read through.
+			"EnhancedInput" });
 		// NVIDIA DLSS plug-in (Plugins/DLSS, docs/DLSS.md), when the project has it. The application for
 		// distribution is built from a copy of the project without NVIDIA's two plug-ins (tools/ue5/package.ps1
 		// -NoDLSS, docs/DISTRIBUTION.md): there the module is built without it (BVE_WITH_DLSS=0).
