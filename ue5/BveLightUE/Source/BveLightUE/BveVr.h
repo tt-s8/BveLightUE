@@ -27,7 +27,22 @@
 
 #include "CoreMinimal.h"
 
+#include "BveVr.generated.h"
+
 struct FBveFeatureState;
+class UCanvas;
+
+/** Receives UCanvasRenderTarget2D's update delegate for the instrument HUD (it is a dynamic
+ *  multicast delegate, so it needs a UFUNCTION on a UObject; the drawing itself is in BveVr.cpp). */
+UCLASS()
+class UBveVrHudCanvas : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	UFUNCTION()
+	void OnHudUpdate(UCanvas* Canvas, int32 Width, int32 Height);
+};
 
 namespace BveVr
 {

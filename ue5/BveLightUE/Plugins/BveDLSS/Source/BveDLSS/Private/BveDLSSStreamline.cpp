@@ -69,7 +69,6 @@ namespace
 // history; the frame token is shared by the two eyes of a frame.
 const sl::ViewportHandle GViewports[2] = {sl::ViewportHandle{0u}, sl::ViewportHandle{1u}};
 bool bEndFramePending = false;  // an Evaluate happened since the last EndFrame (RHI thread only)
-void RunEndFrame();
 	// Our own project id (no NVIDIA application id): the same as d3d9.dll's (src/BveLightUE/src/streamline.cpp)
 	const char GProjectId[] = "6b0f7d1e-3c52-4c8e-9a51-2f6e0b9d4a17";
 
@@ -147,6 +146,8 @@ void RunEndFrame();
 		}
 	}
 }
+
+void RunEndFrame();  // defined below (BveStreamline scope, not the anonymous namespace above)
 
 bool Load(const FString& Dir, FString& OutWhy)
 {

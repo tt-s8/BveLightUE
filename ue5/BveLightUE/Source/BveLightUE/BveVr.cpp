@@ -22,6 +22,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "Styling/CoreStyle.h"  // FCoreStyle::GetDefaultFontStyle (the HUD fallback font)
 #include "Styling/SlateTypes.h"  // FSlateFontInfo (the HUD text, drawn from a system font file)
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
@@ -314,7 +315,7 @@ FSlateFontInfo HudFont(float Size)
 	{
 		return FSlateFontInfo(FontPath, int32(Size));
 	}
-	return FSlateFontInfo(Size);  // the engine default (Japanese through its fallback)
+	return FCoreStyle::GetDefaultFontStyle(TEXT("Regular"), int32(Size));  // engine default
 }
 
 void DrawHud(UCanvas* Canvas, int32 Width, int32 Height)
@@ -341,6 +342,15 @@ void DrawHud(UCanvas* Canvas, int32 Width, int32 Height)
 	}
 }
 
+}  // namespace
+
+void UBveVrHudCanvas::OnHudUpdate(UCanvas* Canvas, int32 Width, int32 Height)
+{
+	DrawHud(Canvas, Width, Height);
+}
+
+namespace
+{
 void SetupHud(FBveFeatureState& State)
 {
 	int32 HudOn = 1;
@@ -362,7 +372,13 @@ void SetupHud(FBveFeatureState& State)
 		return;
 	}
 	HudTarget->ClearColor = FLinearColor(0.f, 0.f, 0.f, 0.f);
-	HudTarget->OnCanvasRenderTargetUpdate.AddLambda([](UCanvas* Canvas, int32 W, int32 H) { DrawHud(Canvas, W, H); });
+	static UBveVrHudCanvas* HudCanvas = nullptr;
+	if (!HudCanvas)
+	{
+		HudCanvas = NewObject<UBveVrHudCanvas>();
+		HudCanvas->AddToRoot();
+	}
+	HudTarget->OnCanvasRenderTargetUpdate.AddDynamic(HudCanvas, &UBveVrHudCanvas::OnHudUpdate);
 	HudTarget->UpdateResource();
 	UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(BoardParent, State.Owner);
 	Material->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.f, 1.f, 1.f, 1.f));
@@ -639,20 +655,34 @@ void TickController(const FBveFeatureState& State)
 	{
 		return;
 	}
-	const float RightY = PC->GetInputAnalogKeyState(EKeys::MotionController_Right_Thumbstick_Y);
-	const float LeftY = PC->GetInputAnalogKeyState(EKeys::MotionController_Left_Thumbstick_Y);
+	// The motion-controller keys are not EKeys members in UE 5.8; the OpenXR plug-in reports
+	// them under these FKey names (the long-standing MotionController_* names).
+	static const FKey KeyRightThumbstickY(TEXT("MotionController_Right_Thumbstick_Y"));
+	static const FKey KeyLeftThumbstickY(TEXT("MotionController_Left_Thumbstick_Y"));
+	static const FKey KeyRightTriggerAxis(TEXT("MotionController_Right_TriggerAxis"));
+	static const FKey KeyLeftTriggerAxis(TEXT("MotionController_Left_TriggerAxis"));
+	static const FKey KeyRightFace1(TEXT("MotionController_Right_FaceButton1"));
+	static const FKey KeyRightFace2(TEXT("MotionController_Right_FaceButton2"));
+	static const FKey KeyLeftFace1(TEXT("MotionController_Left_FaceButton1"));
+	static const FKey KeyLeftFace2(TEXT("MotionController_Left_FaceButton2"));
+	static const FKey KeyLeftGrip(TEXT("MotionController_Left_Grip1"));
+	static const FKey KeyRightGrip(TEXT("MotionController_Right_Grip1"));
+	static const FKey KeyRightThumbstick(TEXT("MotionController_Right_Thumbstick"));
+	static const FKey KeyLeftThumbstick(TEXT("MotionController_Left_Thumbstick"));
+	const float RightY = PC->GetInputAnalogKeyState(KeyRightThumbstickY);
+	const float LeftY = PC->GetInputAnalogKeyState(KeyLeftThumbstickY);
 	const float TriggerAxis[2] = {
-		PC->GetInputAnalogKeyState(EKeys::MotionController_Right_TriggerAxis),
-		PC->GetInputAnalogKeyState(EKeys::MotionController_Left_TriggerAxis)};
+		PC->GetInputAnalogKeyState(KeyRightTriggerAxis),
+		PC->GetInputAnalogKeyState(KeyLeftTriggerAxis)};
 	const bool Buttons[8] = {
-		PC->IsInputKeyDown(EKeys::MotionController_Right_FaceButton1),   // A: horn (hold)
-		PC->IsInputKeyDown(EKeys::MotionController_Right_FaceButton2),   // B: ATS (hold)
-		PC->IsInputKeyDown(EKeys::MotionController_Left_FaceButton1),    // X: reverser forward
-		PC->IsInputKeyDown(EKeys::MotionController_Left_FaceButton2),    // Y: reverser backward
-		PC->IsInputKeyDown(EKeys::MotionController_Left_Grip1),
-		PC->IsInputKeyDown(EKeys::MotionController_Right_Grip1),
-		PC->IsInputKeyDown(EKeys::MotionController_Right_Thumbstick),    // click: reset 1
-		PC->IsInputKeyDown(EKeys::MotionController_Left_Thumbstick)};    // click: reset 2
+		PC->IsInputKeyDown(KeyRightFace1),   // A: horn (hold)
+		PC->IsInputKeyDown(KeyRightFace2),   // B: ATS (hold)
+		PC->IsInputKeyDown(KeyLeftFace1),    // X: reverser forward
+		PC->IsInputKeyDown(KeyLeftFace2),    // Y: reverser backward
+		PC->IsInputKeyDown(KeyLeftGrip),
+		PC->IsInputKeyDown(KeyRightGrip),
+		PC->IsInputKeyDown(KeyRightThumbstick),    // click: reset 1
+		PC->IsInputKeyDown(KeyLeftThumbstick)};    // click: reset 2
 	if (!bControllerSeen &&
 		(FMath::Abs(RightY) > 0.1f || FMath::Abs(LeftY) > 0.1f || TriggerAxis[0] > 0.1f || TriggerAxis[1] > 0.1f ||
 			Buttons[0] || Buttons[1] || Buttons[2] || Buttons[3] || Buttons[4] || Buttons[5] || Buttons[6] || Buttons[7]))
