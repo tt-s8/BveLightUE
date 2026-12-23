@@ -194,6 +194,17 @@ struct Light {
 //                                        picture has beyond the camera's (0 where nothing moved by
 //                                        itself); see ImageCamera::motionFromSeq
 //
+// and, only while Control::panelWanted is 1 (the VR fork's cab panel in the headset, docs/VR.md;
+// version 17), the other way round - written by BVE, read by the application:
+//
+//   BveLightUE.<pid>.panel<generation>.<n> kImageCount textures of the same size, BGRA8: the cab panel
+//                                        and BVE's 2D overlay alone (the draws after the 3D scene),
+//                                        drawn over transparency: colour premultiplied by alpha,
+//                                        alpha = how much of the pixel they cover, so the window
+//                                        part of the panel stays see-through
+//   BveLightUE.<pid>.panelfence            a fence the BVE side signals after each panel picture;
+//                                        Control::panels announces them as images[] does the pictures
+//
 // Resource stream: Control::resWrite / resRead count bytes since the start and only grow; a
 // record starts at (position % resCapacity) and never wraps - REC_PAD fills the end of the ring.
 // Every record occupies a multiple of 8 bytes there.
@@ -233,7 +244,7 @@ struct Light {
 // started with (BveLink.cpp EngineAdapterIndex; -1 = it does not see that adapter) and
 // appResult = APP_WRONG_ADAPTER, and ends with kExitWrongAdapter. A LUID is one number here: LowPart in the
 // low 32 bits, HighPart in the high ones.
-constexpr uint32_t kLinkVersion = 16;
+constexpr uint32_t kLinkVersion = 17;
 constexpr uint32_t kAnswerSinceVersion = 12;  // the first version with Control::appLinkVersion / appResult
 constexpr int kExitLinkVersion = 23;  // exit code of the application: the link version is not its own
 constexpr int kExitWrongAdapter = 24;  // exit code of the application: its device is on another adapter than BVE's
@@ -311,6 +322,11 @@ struct Control {
     uint64_t appAdapterLuid;   // written by the application with APP_WRONG_ADAPTER: the LUID of its device's adapter
     int32_t appAdapterIndex;   // written by the application with APP_WRONG_ADAPTER: its -graphicsadapter= for adapterLuid (counted under -gpupreference=2), -1 = none
     uint32_t pad4;
+    // ---- the cab panel for the headset (version 17, see above)
+    uint32_t panelWanted;      // written by BVE as depthWanted is: 1 = share the panel pictures too
+    uint32_t panelLatest;      // written by BVE: index of the panel picture written last
+    ImageInfo panels[kImageCount];  // written by BVE: frameSeq = the BVE frame the panel was drawn in,
+                               // fenceValue on the panel fence (the picture is complete once it reaches it)
 };
 static_assert(sizeof(Control) <= kControlBytes, "Control must fit its shared block");
 
@@ -331,7 +347,7 @@ struct FrameSlot {
 // Both sides compile this header, so these hold for both. A change of any record or of Control fails
 // here: raise kLinkVersion (records of the scene file: kVersion as well) and write the new numbers
 // below together with the new version; the versions are part of the checks for that reason.
-static_assert(kLinkVersion == 16 && kVersion == 6, "layout changed? raise the version(s) and update the sizes below");
+static_assert(kLinkVersion == 17 && kVersion == 6, "layout changed? raise the version(s) and update the sizes below");
 static_assert(sizeof(FileHeader) == 8 && sizeof(RecordHeader) == 8, "file and record headers");
 static_assert(sizeof(Texture) == 24 && sizeof(Mesh) == 20 && sizeof(Material) == 56, "Texture / Mesh / Material records");
 static_assert(sizeof(Instance) == 80 && sizeof(Light) == 80, "Instance / Light (follow the Frame in a frame slot)");
@@ -343,7 +359,9 @@ static_assert(offsetof(Control, images) == 80 && offsetof(Control, cams) == 160 
               "Control: the application's fields");
 static_assert(offsetof(Control, appLinkVersion) == 5360 && offsetof(Control, appResult) == 5364,
               "Control: the version answer keeps its offsets from kAnswerSinceVersion on; later fields go after it");
-static_assert(offsetof(Control, adapterLuid) == 5368 && offsetof(Control, appAdapterIndex) == 5384 && sizeof(Control) == 5392,
+static_assert(offsetof(Control, adapterLuid) == 5368 && offsetof(Control, appAdapterIndex) == 5384,
               "Control: the graphics adapter (version 16)");
+static_assert(offsetof(Control, panelWanted) == 5392 && offsetof(Control, panels) == 5400 && sizeof(Control) == 5464,
+              "Control: the cab panel (version 17)");
 
 }  // namespace blf

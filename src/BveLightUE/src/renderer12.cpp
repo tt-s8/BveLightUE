@@ -1135,7 +1135,7 @@ bool Renderer::ensureTexture(FrameCtx& f, MirrorRes& m, IDirect3DTexture9* t) {
 // ------------------------------------------------------------------ pipeline objects
 
 ID3D12PipelineState* Renderer::pso(const PipeKey& k, int variant) {
-    const bool shadowed = variant != 0;
+    const bool shadowed = variant == 1 || variant == 2;
     std::string key(reinterpret_cast<const char*>(&k), sizeof k);
     key.push_back((char)variant);
     auto it = psos_.find(key);
@@ -1180,6 +1180,15 @@ ID3D12PipelineState* Renderer::pso(const PipeKey& k, int variant) {
     rt.SrcBlendAlpha = alphaFactor((uint8_t)rt.SrcBlend);
     rt.DestBlendAlpha = alphaFactor((uint8_t)rt.DestBlend);
     rt.BlendOpAlpha = rt.BlendOp;
+    if (variant == 3 && rt.BlendEnable) {
+        // The panel apart (docs/VR.md), drawn over transparency: the colour factors stay BVE's
+        // (SRCALPHA / INVSRCALPHA leaves it premultiplied by the coverage), but the alpha channel
+        // accumulates the coverage itself - a + dest * (1 - a) - instead of a * a + dest * (1 - a),
+        // so the application can lay the picture over the scenery with its alpha as the opacity.
+        rt.SrcBlendAlpha = D3D12_BLEND_ONE;
+        rt.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+        rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    }
     rt.RenderTargetWriteMask = k.colorWrite & 0xF;
     d.SampleMask = UINT_MAX;
     d.RasterizerState.FillMode = (k.fill == D3DFILL_WIREFRAME) ? D3D12_FILL_MODE_WIREFRAME : D3D12_FILL_MODE_SOLID;
@@ -1274,6 +1283,134 @@ size_t sceneRange(const FrameRecord& rec, size_t& rtBegin, size_t& rtEnd) {
 }
 
 }  // namespace
+
+// The cab panel apart (render, 3c; VR display, docs/VR.md): the commands from `begin` on - the panel
+// and BVE's 2D, which the main loop has just drawn over the application's picture - drawn again into
+// the next shared panel texture, cleared to transparency first, so the application can put the panel
+// in the headset with the window part see-through. The same constants, geometry and textures as the
+// main loop used (passVA_, resolved_, the draw constants at drawCbVa); the pipelines are variant 3
+// (alpha as coverage). A target clear of BVE's is left out: it would fill the transparency the
+// window needs (the panel stage does not clear the target in the frames measured; if a vehicle did,
+// its panel picture would keep what the draws leave). Depth clears are BVE's, on a depth buffer of
+// this pass's own - the main loop's already holds this frame's panel.
+void Renderer::drawPanelApart(const FrameRecord& rec, size_t begin, uint32_t firstDraw, uint64_t drawCbVa) {
+    panelPendingIndex_ = UINT32_MAX;
+    if (!ue_ || !ue_->panelWanted() || begin >= rec.cmds.size()) return;
+    const uint32_t index = panelNext_;
+    ID3D12Resource* target = ue_->panelImage(index);
+    if (!target) return;
+    if (!panelRtvHeap_) {
+        D3D12_DESCRIPTOR_HEAP_DESC hd{};
+        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        hd.NumDescriptors = blf::kImageCount;
+        if (FAILED(dev_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&panelRtvHeap_)))) return;
+        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+        hd.NumDescriptors = 1;
+        if (FAILED(dev_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&panelDsvHeap_)))) return;
+        panelRtvGeneration_ = 0;
+    }
+    if (panelRtvGeneration_ != ue_->generation()) {
+        // the shared textures were made anew (a resize, VR switched): views of the new ones, and a
+        // depth buffer of their size
+        panelRtvGeneration_ = ue_->generation();
+        auto rtv = panelRtvHeap_->GetCPUDescriptorHandleForHeapStart();
+        for (uint32_t i = 0; i < blf::kImageCount; ++i) {
+            if (ue_->panelImage(i)) dev_->CreateRenderTargetView(ue_->panelImage(i), nullptr, rtv);
+            rtv.ptr += rtvSize_;
+        }
+        panelDepth_.Reset();
+        auto hp = heapProps(D3D12_HEAP_TYPE_DEFAULT);
+        auto rd = tex2DDesc(DXGI_FORMAT_R24G8_TYPELESS, width_, height_, 1, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+        D3D12_CLEAR_VALUE cv{};
+        cv.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+        cv.DepthStencil.Depth = 1.0f;
+        if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                                                 &cv, IID_PPV_ARGS(&panelDepth_))))
+            return;
+        D3D12_DEPTH_STENCIL_VIEW_DESC dvd{};
+        dvd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+        dvd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+        dev_->CreateDepthStencilView(panelDepth_.Get(), &dvd, panelDsvHeap_->GetCPUDescriptorHandleForHeapStart());
+    }
+    if (!panelDepth_) return;
+    auto rtv = panelRtvHeap_->GetCPUDescriptorHandleForHeapStart();
+    rtv.ptr += (SIZE_T)index * rtvSize_;
+    const auto dsv = panelDsvHeap_->GetCPUDescriptorHandleForHeapStart();
+    uint32_t targetState = D3D12_RESOURCE_STATE_COMMON;
+    transition(target, targetState, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const float transparent[4] = {0.f, 0.f, 0.f, 0.f};
+    cl_->ClearRenderTargetView(rtv, transparent, 0, nullptr);
+    cl_->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0, 0, nullptr);
+    cl_->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+    cl_->SetGraphicsRootSignature(rootSig_.Get());
+    ID3D12DescriptorHeap* heaps[] = {srvHeap_.Get(), sampHeap_.Get()};
+    cl_->SetDescriptorHeaps(2, heaps);
+    cl_->IASetVertexBuffers(1, 1, &dummyVbv_);
+    const auto sampBase = sampHeap_->GetGPUDescriptorHandleForHeapStart();
+    uint32_t curPass = UINT32_MAX, curPipe = UINT32_MAX, curSamp = UINT32_MAX, curSrv = UINT32_MAX;
+    uint8_t curTopo = 0;
+    for (size_t i = begin; i < rec.cmds.size(); ++i) {
+        const Cmd& c = rec.cmds[i];
+        if (c.type == CMD_CLEAR) {
+            UINT df = ((c.clearFlags & D3DCLEAR_ZBUFFER) ? D3D12_CLEAR_FLAG_DEPTH : 0) |
+                      ((c.clearFlags & D3DCLEAR_STENCIL) ? D3D12_CLEAR_FLAG_STENCIL : 0);
+            if (df) {
+                D3D12_RECT rc{(LONG)c.clearVp.X, (LONG)c.clearVp.Y, (LONG)(c.clearVp.X + c.clearVp.Width),
+                              (LONG)(c.clearVp.Y + c.clearVp.Height)};
+                rc.right = std::min<LONG>(rc.right, (LONG)width_);
+                rc.bottom = std::min<LONG>(rc.bottom, (LONG)height_);
+                if (rc.right > rc.left && rc.bottom > rc.top)
+                    cl_->ClearDepthStencilView(dsv, (D3D12_CLEAR_FLAGS)df, c.clearZ, (UINT8)c.clearStencil, 1, &rc);
+            }
+            continue;
+        }
+        const Resolved& r = resolved_[i];
+        if (!r.ok || c.count == 0) continue;
+        if (c.pass != curPass) {
+            curPass = c.pass;
+            const D3DVIEWPORT9& v = rec.passes[c.pass].vp;
+            D3D12_VIEWPORT vp{(float)v.X, (float)v.Y, (float)v.Width, (float)v.Height, v.MinZ, v.MaxZ};
+            D3D12_RECT sc{(LONG)v.X, (LONG)v.Y, (LONG)(v.X + v.Width), (LONG)(v.Y + v.Height)};
+            cl_->RSSetViewports(1, &vp);
+            cl_->RSSetScissorRects(1, &sc);
+            cl_->SetGraphicsRootConstantBufferView(1, passVA_[c.pass]);
+        }
+        if (c.pipe != curPipe) {
+            curPipe = c.pipe;
+            ID3D12PipelineState* p = pso(rec.pipes[c.pipe], 3);
+            if (!p) {
+                curPipe = UINT32_MAX;
+                continue;
+            }
+            cl_->SetPipelineState(p);
+        }
+        if (c.topology != curTopo) {
+            curTopo = c.topology;
+            cl_->IASetPrimitiveTopology((D3D12_PRIMITIVE_TOPOLOGY)c.topology);
+        }
+        if (r.srv != curSrv) {
+            curSrv = r.srv;
+            cl_->SetGraphicsRootDescriptorTable(2, srvGpu(r.srv));
+        }
+        if (c.sampler != curSamp) {
+            curSamp = c.sampler;
+            D3D12_GPU_DESCRIPTOR_HANDLE h{sampBase.ptr + (UINT64)sampler(rec.samplers[c.sampler]) * sampSize_};
+            cl_->SetGraphicsRootDescriptorTable(3, h);
+        }
+        cl_->SetGraphicsRootConstantBufferView(0, drawCbVa + (uint64_t)(c.drawConst - firstDraw) * sizeof(DrawConstants));
+        cl_->IASetVertexBuffers(0, 1, &r.vbv);
+        if (c.geo & (GF_IDX_ARENA | GF_IDX_MIRROR)) {
+            cl_->IASetIndexBuffer(&r.ibv);
+            cl_->DrawIndexedInstanced(c.count, 1, c.start, c.baseVertex, 0);
+        } else {
+            cl_->DrawInstanced(c.count, 1, c.start, 0);
+        }
+    }
+    transition(target, targetState, D3D12_RESOURCE_STATE_COMMON);
+    panelNext_ = (index + 1) % blf::kImageCount;
+    panelPendingIndex_ = index;
+    panelPendingSeq_ = ue_->frameSeq();
+}
 
 // The geometry and texture of the commands from ownBegin on (render, 1): resolved_ for every command of the frame,
 // those before ownBegin left as they are; a draw whose buffers cannot be had is not ok (counted in lastSkipped).
@@ -1427,9 +1564,10 @@ void Renderer::render(const FrameRecord& rec, std::vector<uint32_t>* capture, bo
     f.resetUploads();
     // the Unreal pictures this frame may read, held with it (FrameCtx::ueHeld - the link's do not change during a frame)
     for (uint32_t i = 0; i < blf::kImageCount; ++i) {
-        f.ueHeld[i * 3] = ue_ ? ue_->image(i) : nullptr;
-        f.ueHeld[i * 3 + 1] = ue_ ? ue_->depthImage(i) : nullptr;
-        f.ueHeld[i * 3 + 2] = ue_ ? ue_->motionImage(i) : nullptr;
+        f.ueHeld[i * 4] = ue_ ? ue_->image(i) : nullptr;
+        f.ueHeld[i * 4 + 1] = ue_ ? ue_->depthImage(i) : nullptr;
+        f.ueHeld[i * 4 + 2] = ue_ ? ue_->motionImage(i) : nullptr;
+        f.ueHeld[i * 4 + 3] = ue_ ? ue_->panelImage(i) : nullptr;
     }
     reapDead(false);
     if (fg_) fg_->frameStart();
@@ -1696,6 +1834,12 @@ void Renderer::render(const FrameRecord& rec, std::vector<uint32_t>* capture, bo
         if (fgActive()) fgCaptureHudless(bb, bbState);
     }
 
+    // ---- 3c. the cab panel apart for the headset (VR display, docs/VR.md): only with the
+    //          application's picture (the panel is what follows it) and while it shares panel
+    //          pictures; the fence behind it is signalled after the commands are submitted (4)
+    panelPendingIndex_ = UINT32_MAX;
+    if (ueNow && drawCB.ptr) drawPanelApart(rec, ueEnd, firstDraw, drawCB.va);
+
     // ---- 3a. the rate frame generation really shows, over BVE's 2D (and so in frame generation's UI layer)
     // only over a running scenario (a 3D scene this frame): after the scenario ends BVE shows its menus and
     // dialogs, and the label stayed in the corner (2026-12-02, the user)
@@ -1789,6 +1933,13 @@ void Renderer::render(const FrameRecord& rec, std::vector<uint32_t>* capture, bo
         // (ExecuteCommandLists returns nothing: a removed device shows in Signal and in the device's reason)
         const HRESULT hrS = queue_->Signal(fence_.Get(), f.fenceValue);
         if (FAILED(hrS) && checkLost(hrS, "ExecuteCommandLists / Signal")) return;
+    }
+    // the panel picture of this frame (3c): the panel fence behind its commands, then announced
+    if (panelPendingIndex_ != UINT32_MAX && ue_ && ue_->panelFence()) {
+        const uint64_t value = ue_->nextPanelFenceValue();
+        queue_->Signal(ue_->panelFence(), value);
+        ue_->announcePanel(panelPendingIndex_, panelPendingSeq_, value);
+        panelPendingIndex_ = UINT32_MAX;
     }
 
     if (capture && readback_) {

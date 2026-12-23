@@ -214,7 +214,7 @@ private:
         // The Unreal pictures its commands may read (the link's, any of them: they are bound by descriptor), held until
         // its fence is waited for - the link lets go of them without waiting for our queue (a remake comes after a
         // waitIdle; but the link closed before a hung card's renderer is let go, or the renderer then left in memory)
-        ComPtr<ID3D12Resource> ueHeld[blf::kImageCount * 3];
+        ComPtr<ID3D12Resource> ueHeld[blf::kImageCount * 4];  // picture, depth, motion, panel (docs/VR.md)
         // Upload memory (allocUpload) is filled page after page. The first page is made once and kept
         // (with the application drawing, a frame needs a few MB); the further ones, and buffers of their
         // own for single uploads bigger than a page, are temps, released when this context is reused.
@@ -308,7 +308,9 @@ private:
     bool ensureTexture(FrameCtx& f, MirrorRes& m, IDirect3DTexture9* t);
     void resolveDraws(FrameCtx& f, const FrameRecord& rec, size_t ownBegin, const Upload& arena);  // render's resource step
     void sweepMirrors(bool ueNow);
-    ID3D12PipelineState* pso(const PipeKey& key, int variant);  // 0 plain, 1 shadows, 2 shadows + HDR target
+    ID3D12PipelineState* pso(const PipeKey& key, int variant);  // 0 plain, 1 shadows, 2 shadows + HDR target,
+                                                                 // 3 the panel apart (docs/VR.md): alpha accumulates
+                                                                 // as coverage, colour premultiplied
 
     // Set-up shared by the full-screen passes (copy of the application's picture, post-processing,
     // ambient occlusion, rain on the glass, frame generation's inputs, the frame-rate label).
@@ -458,6 +460,19 @@ private:
     uint32_t ueSrv_[blf::kImageCount] = {};
     uint32_t ueSrvGeneration_ = 0;
     void blitUe(FrameCtx& f, D3D12_CPU_DESCRIPTOR_HANDLE target, uint32_t index, uint32_t seq, UINT bb, uint32_t& bbState, bool glassDump);
+
+    // The cab panel for the headset (VR display, docs/VR.md): while the application shares panel
+    // pictures (UeLink::panelWanted), the draws after the 3D scene (the panel and BVE's 2D) are
+    // drawn a second time into the next shared panel texture, over transparency, in the same
+    // command list as the frame. panelPending* is what render() signals and announces after the
+    // commands are submitted (index UINT32_MAX: none this frame).
+    void drawPanelApart(const FrameRecord& rec, size_t begin, uint32_t firstDraw, uint64_t drawCbVa);
+    ComPtr<ID3D12DescriptorHeap> panelRtvHeap_, panelDsvHeap_;
+    ComPtr<ID3D12Resource> panelDepth_;
+    uint32_t panelRtvGeneration_ = 0;
+    uint32_t panelNext_ = 0;
+    uint32_t panelPendingIndex_ = UINT32_MAX;
+    uint32_t panelPendingSeq_ = 0;
 
     // rain on the glass and wipers
     bool initGlass();

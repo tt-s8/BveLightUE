@@ -13,6 +13,7 @@ class ADirectionalLight;
 class AExponentialHeightFog;
 class ACameraActor;
 class USkyLightComponent;
+class FBveLink;
 
 struct FBveFeatureState
 {
@@ -21,6 +22,7 @@ struct FBveFeatureState
 	ADirectionalLight* Sun = nullptr;      // the sun (moved and set every frame by BveSceneActor)
 	AExponentialHeightFog* Fog = nullptr;  // hidden: the route's fog is a post-process material (M_Bve_Fog)
 	ACameraActor* Camera = nullptr;        // follows BVE's camera every frame
+	FBveLink* Link = nullptr;              // the live link to BVE (null in a scene file); the VR panel reads it
 	USkyLightComponent* SkyLight = nullptr;
 	bool bEngineSky = false;               // the engine's sky atmosphere instead of the route's sky dome (-BlUeSky)
 	FString Weather;                       // -BlWeather= as given, lower case ("" = not given)

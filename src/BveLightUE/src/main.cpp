@@ -446,17 +446,6 @@ static void readLiveSettings(Config& c) {
         const std::wstring ft = iniSetting(L"Render", L"FrameGenType", L"auto");
         c.frameGenType = !_wcsicmp(ft.c_str(), L"dlss") ? 1 : !_wcsicmp(ft.c_str(), L"fsr") ? 2 : 0;
     }
-    // VR display (docs/VR.md): frame generation is for the monitor picture. In VR mode the
-    // headset's runtime does the reprojection, and the depth/motion it would be fed here are a
-    // stereo view's, so it is forced off while [UE] Args carries -BveVR.
-    if (c.frameGen != 0) {
-        std::wstring args = c.ueArgs;
-        for (auto& ch : args) ch = (wchar_t)towlower(ch);
-        if (args.find(L"-bvevr") != std::wstring::npos) {
-            c.frameGen = 0;
-            log("config: [Render] FrameGen is off while -BveVR is in [UE] Args (VR display, docs/VR.md)");
-        }
-    }
     c.showModeInTitle = iniInt(L"Render", L"ShowModeInTitle", 1) != 0;
     c.glassRain = iniInt(L"Glass", L"GlassRain", 1) != 0;
     c.compareKey = iniInt(L"Render", L"CompareKey", 0);
@@ -486,6 +475,20 @@ static void readLiveSettings(Config& c) {
     c.aoStrength = percent(L"AoPercent", 80, 0, 100);
     c.aoRange = percent(L"AoRangeCm", 200, 20, 2000);
     readUeSettings(c);
+    // VR display (docs/VR.md): frame generation is for the monitor picture. In VR mode the
+    // headset's runtime does the reprojection, and the depth/motion it would be fed here are a
+    // stereo view's, so it is forced off while [UE] Args carries -BveVR. The cab panel is then
+    // also drawn apart and shared with the application, which puts it in the headset.
+    // (After readUeSettings: ueArgs is this reading's, not the one before.)
+    {
+        std::wstring args = c.ueArgs;
+        for (auto& ch : args) ch = (wchar_t)towlower(ch);
+        c.vrMode = args.find(L"-bvevr") != std::wstring::npos;
+        if (c.vrMode && c.frameGen != 0) {
+            c.frameGen = 0;
+            log("config: [Render] FrameGen is off while -BveVR is in [UE] Args (VR display, docs/VR.md)");
+        }
+    }
 }
 
 bool folderWritable(const std::wstring& dir) {

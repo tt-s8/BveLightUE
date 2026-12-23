@@ -87,6 +87,15 @@ public:
 	/** Game thread, once per tick: follows size changes and tells the render thread which BVE frame is being drawn. */
 	void TickOutput(uint32 FrameSeq, float FrameMs, float SkyOpen);
 
+	/** The cab panel for the headset (docs/VR.md): BVE shares panel pictures while panelWanted.
+	 *  Game thread: the size of the panel pictures now open, or ZeroValue while none are. */
+	FIntPoint PanelSize() const;
+	/** Game thread: if a panel picture newer than the last copied one is complete (its panel fence
+	 *  reached), enqueue its copy into Dest (a PF_B8G8R8A8 texture of PanelSize()) on the render
+	 *  thread. A picture still being drawn is left for a later tick - the panel lags a frame at
+	 *  most, and nothing stalls. */
+	void CopyLatestPanel(class UTexture2D* Dest);
+
 	blf::Control* Control = nullptr;
 
 	/** Render thread: the link whose shared depth textures are open (frame generation, the rain on the glass), or null. */
@@ -119,11 +128,16 @@ private:
 		FTextureRHIRef Textures[blf::kImageCount];
 		FTextureRHIRef Depth[blf::kImageCount];  // only when BVE asked for the depth (Control::depthWanted)
 		FTextureRHIRef Motion[blf::kImageCount];  // the object motion next to it, only when BVE asked for that too (Control::motionWanted)
+		FTextureRHIRef Panel[blf::kImageCount];   // the cab panel, only while BVE shares it (Control::panelWanted, docs/VR.md)
 		bool bDepth = false;
 		bool bMotion = false;
+		bool bPanel = false;
 	};
 	TSharedPtr<FImages, ESPMode::ThreadSafe> RT_Images;
-	void* Fence = nullptr;  // ID3D12Fence
+	void* Fence = nullptr;       // ID3D12Fence
+	void* PanelFence = nullptr;  // ID3D12Fence, signalled by BVE behind each panel picture
+	uint32 PanelCopiedSeq = 0;   // BVE frame of the panel picture last copied (game thread)
+	FIntPoint OpenedPanelSize = FIntPoint::ZeroValue;  // of the generation opened last (game thread)
 	uint64 RT_FenceValue = 0;
 	uint32 RT_FrameSeq = 0;
 	uint32 RT_MotionSeq = 0;  // the BVE frame of the view's previous frame, the one the engine's velocity leads back to

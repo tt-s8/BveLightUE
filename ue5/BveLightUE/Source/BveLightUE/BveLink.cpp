@@ -3,6 +3,8 @@
 #include "BveObjectMotion.h"
 
 #include "Engine/Engine.h"
+#include "Engine/Texture2D.h"
+#include "TextureResource.h"
 #include "Framework/Application/SlateApplication.h"
 #include "ID3D12DynamicRHI.h"
 #include "Misc/CommandLine.h"
@@ -318,6 +320,10 @@ FBveLink::~FBveLink()
 	{
 		((ID3D12Fence*)Fence)->Release();
 	}
+	if (PanelFence)
+	{
+		((ID3D12Fence*)PanelFence)->Release();
+	}
 	if (Control) ::UnmapViewOfFile(Control);
 	if (Res) ::UnmapViewOfFile(Res);
 	if (Frames) ::UnmapViewOfFile(Frames);
@@ -505,6 +511,28 @@ bool FBveLink::OpenImages()
 		}
 	}
 	New->bMotion = New->bMotion && New->bDepth;
+	// The cab panel for the headset (docs/VR.md): pictures BVE draws for this application. Without
+	// them the headset simply has no panel, so a failure here is not fatal either.
+	if (Control->panelWanted)
+	{
+		if (!PanelFence)
+		{
+			OpenShared(FString::Printf(TEXT("BveLightUE.%u.panelfence"), Pid), IID_PPV_ARGS((ID3D12Fence**)&PanelFence));
+		}
+		New->bPanel = PanelFence != nullptr;
+		for (uint32 I = 0; I < blf::kImageCount && New->bPanel; ++I)
+		{
+			ID3D12Resource* Resource = nullptr;
+			if (!OpenShared(FString::Printf(TEXT("BveLightUE.%u.panel%u.%u"), Pid, Generation, I), IID_PPV_ARGS(&Resource)))
+			{
+				New->bPanel = false;
+				break;
+			}
+			New->Panel[I] = D3D->RHICreateTexture2DFromResource(PF_B8G8R8A8, ETextureCreateFlags::RenderTargetable,
+				FClearValueBinding::None, Resource);
+			Resource->Release();
+		}
+	}
 	// What was read belongs to one generation only if BVE has not begun the next meanwhile: it sets
 	// imageGeneration to 0 before it changes depthWanted / motionWanted and to the new number when the new
 	// textures are there (UeLink::createImages), so the same number after the flags were read says they are
@@ -515,6 +543,8 @@ bool FBveLink::OpenImages()
 		return false;
 	}
 	OpenedGeneration = Generation;
+	OpenedPanelSize = New->bPanel ? New->Size : FIntPoint::ZeroValue;
+	PanelCopiedSeq = 0;
 	// The shared fence lives as long as BVE: when this is a new start of the application (a setting
 	// that needs one, or the last one ended), it stands at what the last one signalled. Counting on
 	// from there keeps every image's value above it - from 1 it would count as finished at once.
@@ -526,8 +556,9 @@ bool FBveLink::OpenImages()
 		RT_FenceValue = FMath::Max(RT_FenceValue, FenceStart);
 	});
 	// (New is the render thread's from here on: read only)
-	UE_LOG(LogBveLink, Display, TEXT("shared images opened: generation %u, %dx%d%s"), Generation, New->Size.X, New->Size.Y,
-		New->bMotion ? TEXT(", with depth and object motion") : New->bDepth ? TEXT(", with depth") : TEXT(""));
+	UE_LOG(LogBveLink, Display, TEXT("shared images opened: generation %u, %dx%d%s%s"), Generation, New->Size.X, New->Size.Y,
+		New->bMotion ? TEXT(", with depth and object motion") : New->bDepth ? TEXT(", with depth") : TEXT(""),
+		New->bPanel ? TEXT(", with the cab panel") : TEXT(""));
 	return true;
 }
 
@@ -627,6 +658,59 @@ void FBveLink::TickOutput(uint32 FrameSeq, float FrameMs, float SkyOpen)
 		BackBufferHandle = FSlateApplication::Get().GetRenderer()->OnBackBufferReadyToPresent().AddRaw(this, &FBveLink::OnBackBufferReady);
 	}
 	ENQUEUE_RENDER_COMMAND(BveFrameSeq)([this, FrameSeq](FRHICommandListImmediate&) { RT_FrameSeq = FrameSeq; });
+}
+
+FIntPoint FBveLink::PanelSize() const
+{
+	return OpenedPanelSize;
+}
+
+void FBveLink::CopyLatestPanel(UTexture2D* Dest)
+{
+	if (!Dest || !Control || !PanelFence || OpenedPanelSize == FIntPoint::ZeroValue)
+	{
+		return;
+	}
+	// The newest announced picture that is complete. The announcement is read fence-first like
+	// BVE reads images[] (uelink.cpp latestImage): a fence value of MAX_uint64 is one being rewritten.
+	const uint64 Completed = ((ID3D12Fence*)PanelFence)->GetCompletedValue();
+	uint32 BestIndex = MAX_uint32;
+	uint32 BestSeq = PanelCopiedSeq;
+	for (uint32 I = 0; I < blf::kImageCount; ++I)
+	{
+		const volatile blf::ImageInfo& Info = Control->panels[I];
+		const uint64 Value = Info.fenceValue;
+		if (Value == MAX_uint64 || Value > Completed || Info.generation != OpenedGeneration)
+		{
+			continue;
+		}
+		if (Info.frameSeq > BestSeq)
+		{
+			BestSeq = Info.frameSeq;
+			BestIndex = I;
+		}
+	}
+	if (BestIndex == MAX_uint32)
+	{
+		return;
+	}
+	PanelCopiedSeq = BestSeq;
+	// The shared textures are the render thread's (RT_Images); the copy is enqueued there. Dest is
+	// held by the caller (BveVr) for as long as copies may be in flight.
+	ENQUEUE_RENDER_COMMAND(BveCopyPanel)([this, BestIndex, Dest](FRHICommandListImmediate& RHICmdList)
+	{
+		TSharedPtr<FImages, ESPMode::ThreadSafe> Images = RT_Images;
+		if (!Images.IsValid() || !Images->bPanel || !Dest->GetResource())
+		{
+			return;
+		}
+		FRHITexture* Src = Images->Panel[BestIndex].GetReference();
+		FRHITexture* Dst = Dest->GetResource()->GetTexture2DRHI();
+		if (Src && Dst && Src->GetSizeXY() == Dst->GetSizeXY())
+		{
+			TransitionAndCopyTexture(RHICmdList, Src, Dst, FRHICopyTextureInfo());
+		}
+	});
 }
 
 // Render thread, right before the application presents: copy the finished picture to the next

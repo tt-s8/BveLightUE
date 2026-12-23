@@ -67,6 +67,8 @@ struct Config {
     bool ueEnabled = true;          // [UE] Enabled (while BVE runs: stops / starts the application, when BVE started with it)
     std::wstring uePath;            // [UE] Path: BveLightUE.exe of the packaged application
     std::wstring ueArgs;            // [UE] Args and the [UE] keys mapped to -Bl... arguments: the application's settings
+    bool vrMode = false;            // [UE] Args carries -BveVR (the VR fork, docs/VR.md): frame generation off,
+                                    // and the cab panel is shared with the application for the headset
     bool ueAutoLamps = true;        // [UE] AutoLamps: lamps found by their looks become lights
     int ueMaxLights = 384;          // [UE] MaxLights
     double ueLightRange = 450;      // [UE] LightRange, metres ahead of the camera

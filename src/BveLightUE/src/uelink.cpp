@@ -270,6 +270,12 @@ UeLink::~UeLink() {
         if (h) CloseHandle(h);
     for (auto& r : motionImages_)
         if (r) r->Release();
+    for (auto& h : panelHandles_)
+        if (h) CloseHandle(h);
+    for (auto& r : panelImages_)
+        if (r) r->Release();
+    if (panelFenceHandle_) CloseHandle(panelFenceHandle_);
+    if (panelFence_) panelFence_->Release();
     if (fenceHandle_) CloseHandle(fenceHandle_);
     if (fence_) fence_->Release();
     if (ctrl_) UnmapViewOfFile(ctrl_);
@@ -341,6 +347,13 @@ bool UeLink::start(ID3D12Device* device, IDirect3DDevice9* d3d9, UINT width, UIN
         log("ue: shared fence could not be created");
         return false;
     }
+    // the panel pictures' fence (docs/VR.md): signalled by this side, waited for by the application;
+    // made always, so switching VR on while BVE runs needs no new fence
+    if (FAILED(dev_->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&panelFence_))) ||
+        FAILED(dev_->CreateSharedHandle(panelFence_, nullptr, GENERIC_ALL, objectName(L"panelfence").c_str(), &panelFenceHandle_))) {
+        log("ue: shared panel fence could not be created - no cab panel in the headset");
+        if (panelFence_) panelFence_->Release(), panelFence_ = nullptr;
+    }
     if (!createImages(width, height)) return false;
     if (wrongAdapter_)
         log("ue: the application is not started - earlier in this BVE process it could not run on the graphics adapter of BveLightUE's shared pictures "
@@ -398,6 +411,14 @@ bool UeLink::createImages(UINT width, UINT height) {
             }
     };
     dropFgImages();
+    for (auto& h : panelHandles_) {
+        if (h) CloseHandle(h);
+        h = nullptr;
+    }
+    for (auto& r : panelImages_) {
+        if (r) r->Release();
+        r = nullptr;
+    }
     // What the application shares besides the picture, told to it before the new generation is announced: the
     // depth of every picture for frame generation and for the rain on the glass (its refraction is weaker where
     // the scene is close behind the glass, and nothing in front of the glass is drawn into it) - the weather may
@@ -406,6 +427,9 @@ bool UeLink::createImages(UINT width, UINT height) {
     depthWanted_ = wantsDepth();
     ctrl_->depthWanted = depthWanted_ ? 1 : 0;
     ctrl_->motionWanted = motionWanted_ ? 1 : 0;
+    // the cab panel for the headset (docs/VR.md): shared while VR mode is on
+    panelWanted_ = config().vrMode && panelFence_ != nullptr;
+    ctrl_->panelWanted = panelWanted_ ? 1 : 0;
     ++generation_;
     D3D12_HEAP_PROPERTIES hp{};
     hp.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -451,8 +475,37 @@ bool UeLink::createImages(UINT width, UINT height) {
             break;
         }
     }
+    if (panelWanted_) {
+        // drawn by this side (the renderer, over transparency), read by the application
+        d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        for (uint32_t i = 0; i < blf::kImageCount; ++i) {
+            wchar_t suffix[32];
+            swprintf(suffix, 32, L"panel%u.%u", generation_, i);
+            HRESULT hr = dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &d, D3D12_RESOURCE_STATE_COMMON,
+                                                       nullptr, IID_PPV_ARGS(&panelImages_[i]));
+            if (SUCCEEDED(hr))
+                hr = dev_->CreateSharedHandle(panelImages_[i], nullptr, GENERIC_ALL, objectName(suffix).c_str(),
+                                              &panelHandles_[i]);
+            if (FAILED(hr)) {
+                log("ue: shared panel texture %u could not be created 0x%08lX - no cab panel in the headset", i, hr);
+                panelWanted_ = false;
+                ctrl_->panelWanted = 0;
+                for (auto& h : panelHandles_) {
+                    if (h) CloseHandle(h);
+                    h = nullptr;
+                }
+                for (auto& r : panelImages_) {
+                    if (r) r->Release();
+                    r = nullptr;
+                }
+                break;
+            }
+        }
+        if (panelWanted_) log("ue: shared panel textures %ux%u, generation %u (VR cab panel)", width, height, generation_);
+    }
     for (auto& cam : ctrl_->cams) cam.frameSeq = 0;
     for (auto& info : ctrl_->images) info.fenceValue = UINT64_MAX;
+    for (auto& info : ctrl_->panels) info.fenceValue = UINT64_MAX;
     ctrl_->width = width;
     ctrl_->height = height;
     MemoryBarrier();
@@ -472,7 +525,25 @@ void UeLink::resize(UINT width, UINT height) {
 
 bool UeLink::wantsDepth() const { return motionWanted_ || config().glassRain; }
 
-bool UeLink::depthSettingChanged() const { return ctrl_ && depthWanted_ != wantsDepth(); }
+bool UeLink::depthSettingChanged() const {
+    // (the panel's sharing follows VR mode the same way: switching it while BVE runs remakes the
+    // shared textures with or without the panel pictures)
+    return ctrl_ && (depthWanted_ != wantsDepth() || panelWanted_ != (config().vrMode && panelFence_ != nullptr));
+}
+
+// The renderer drew panel picture `index` and signalled the panel fence behind it on its queue:
+// announce it for the application (it waits for the fence value before it reads the texture).
+void UeLink::announcePanel(uint32_t index, uint32_t frameSeq, uint64_t fenceValue) {
+    if (!ctrl_ || index >= blf::kImageCount) return;
+    volatile blf::ImageInfo& info = ctrl_->panels[index];
+    info.fenceValue = UINT64_MAX;  // not valid while it is being rewritten
+    MemoryBarrier();
+    info.frameSeq = frameSeq;
+    info.generation = generation_;
+    MemoryBarrier();
+    info.fenceValue = fenceValue;
+    ctrl_->panelLatest = index;
+}
 
 void UeLink::remakeImages() {
     if (!ctrl_) return;

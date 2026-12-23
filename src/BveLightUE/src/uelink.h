@@ -62,6 +62,16 @@ public:
     // them (Renderer::waitIdle) and calls remakeImages(), which makes them anew, with or without the depth.
     bool depthSettingChanged() const;
     void remakeImages();
+    // The cab panel for the headset (VR display, docs/VR.md): panel pictures this side draws into
+    // shared textures for the application. panelWanted: they were made (VR mode); the renderer then
+    // draws the panel apart every frame into panelImage(index) and, once its commands are submitted,
+    // signals panelFence() on its queue and announces the picture with announcePanel().
+    bool panelWanted() const { return panelWanted_; }
+    ID3D12Resource* panelImage(uint32_t i) const { return panelImages_[i]; }
+    ID3D12Fence* panelFence() const { return panelFence_; }
+    // The next panel fence value (the renderer signals it after the panel's commands).
+    uint64_t nextPanelFenceValue() { return ++panelFenceValue_; }
+    void announcePanel(uint32_t index, uint32_t frameSeq, uint64_t fenceValue);
     // The camera of image `index` if it belongs to BVE frame `frameSeq` and its depth is there.
     bool imageCamera(uint32_t index, uint32_t frameSeq, blf::ImageCamera* out) const;
     uint32_t cameraSeq(uint32_t index) const { return ctrl_ && index < blf::kImageCount ? ctrl_->cams[index].frameSeq : 0; }  // (log)
@@ -327,6 +337,13 @@ private:
     bool motionWanted_ = false;  // [Render] FrameGen was not off as BVE started
     bool depthWanted_ = false;   // what the shared textures were made with: wantsDepth() then
     bool wantsDepth() const;     // motionWanted_, or [Glass] GlassRain is on now
+    // the cab panel for the headset (docs/VR.md): made with the images while VR mode is on
+    ID3D12Resource* panelImages_[blf::kImageCount] = {};
+    HANDLE panelHandles_[blf::kImageCount] = {};
+    ID3D12Fence* panelFence_ = nullptr;
+    HANDLE panelFenceHandle_ = nullptr;
+    uint64_t panelFenceValue_ = 0;  // the last value signalled (the renderer's queue)
+    bool panelWanted_ = false;      // what the shared textures were made with: VR mode then
     uint32_t generation_ = 0;
 
     HANDLE process_ = nullptr, job_ = nullptr;

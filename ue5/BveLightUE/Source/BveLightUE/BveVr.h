@@ -1,5 +1,8 @@
-// VR display (docs/VR.md, phase 1 of the VR fork): the scenery in a headset through OpenXR,
-// with head tracking around the driver's eye point. The cab panel stays on the monitor for now.
+// VR display (docs/VR.md, phases 1-2 of the VR fork): the scenery in a headset through OpenXR,
+// with head tracking around the driver's eye point, and the cab panel on a board in front of the
+// eye point (phase 2: BVE draws the panel apart into shared textures, blformat.h panelWanted;
+// here it is copied into a texture on a quad attached to the camera actor - the eye point rig,
+// not the HMD-locked component, so the panel stays where the cab is while the head moves).
 //
 // On only with -BveVR on the command line (the [UE] Args of bvelightue.ini, without
 // -RenderOffscreen). Without it nothing here runs and the application behaves as before.
@@ -24,13 +27,14 @@ namespace BveVr
 	bool Enabled();
 
 	/** Once, at the end of SetupEnvironment (with the other features): enables the HMD, sets the
-	 *  tracking origin to the eye, locks the camera to the HMD and moves what hangs on the camera
-	 *  component (the headlight) to the camera actor, so it does not follow the head. */
+	 *  tracking origin to the eye, locks the camera to the HMD, moves what hangs on the camera
+	 *  component (the headlight) to the camera actor so it does not follow the head, and puts the
+	 *  cab panel's board in front of the eye point (hidden until a panel picture arrives). */
 	void Setup(FBveFeatureState& State);
 
 	/** Every frame (after the other features): retries enabling the HMD while it is not up yet
 	 *  (the headset may connect after the application starts), recentres once when it first comes
-	 *  up, and recentres on F12. The key is polled with GetAsyncKeyState because the focus is on
-	 *  the BVE window, not on this application's window. */
+	 *  up, recentres on F12, and takes the newest panel picture from BVE. The key is polled with
+	 *  GetAsyncKeyState because the focus is on the BVE window, not on this application's window. */
 	void Tick(const FBveFeatureState& State);
 }

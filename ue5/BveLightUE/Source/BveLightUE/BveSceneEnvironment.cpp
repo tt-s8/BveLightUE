@@ -809,6 +809,7 @@ void ABveSceneActor::FillFeatureState(float DeltaSeconds)
 	S.Sun = Sun;
 	S.Fog = Fog;
 	S.Camera = Camera;
+	S.Link = Link.Get();
 	S.SkyLight = SkyLightComp;
 	S.bEngineSky = !bKeepSky;
 	if (S.Weather.IsEmpty())
