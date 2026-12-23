@@ -1,4 +1,5 @@
 #include "BveLink.h"
+#include "BveVr.h"
 #include "BveObjectMotion.h"
 
 #include "Engine/Engine.h"
@@ -56,7 +57,9 @@ void FBveViewExtension::SetupView(FSceneViewFamily& InViewFamily, FSceneView& In
 
 void FBveViewExtension::SetupViewProjectionMatrix(FSceneViewProjectionData& InOutProjectionData)
 {
-	if (bValid)
+	// VR display (docs/VR.md): each eye keeps the headset's projection. (SetBveProjection is not
+	// called in that mode either, so bValid stays false; this is the second lock on the door.)
+	if (bValid && !BveVr::Enabled())
 	{
 		InOutProjectionData.ProjectionMatrix = Projection;
 	}

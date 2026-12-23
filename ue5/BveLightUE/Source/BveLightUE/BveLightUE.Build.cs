@@ -9,7 +9,10 @@ public class BveLightUE : ModuleRules
 
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore" });
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			"MeshDescription", "StaticMeshDescription", "RenderCore", "RHI", "Renderer", "Slate", "SlateCore", "D3D12RHI" });
+			"MeshDescription", "StaticMeshDescription", "RenderCore", "RHI", "Renderer", "Slate", "SlateCore", "D3D12RHI",
+			// VR display (BveVr.cpp, docs/VR.md): UHeadMountedDisplayFunctionLibrary. The OpenXR
+			// plug-in itself is enabled in the .uproject; it is only used with -BveVR.
+			"HeadMountedDisplay" });
 		// NVIDIA DLSS plug-in (Plugins/DLSS, docs/DLSS.md), when the project has it. The application for
 		// distribution is built from a copy of the project without NVIDIA's two plug-ins (tools/ue5/package.ps1
 		// -NoDLSS, docs/DISTRIBUTION.md): there the module is built without it (BVE_WITH_DLSS=0).

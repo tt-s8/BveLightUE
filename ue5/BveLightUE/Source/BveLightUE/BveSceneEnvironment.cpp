@@ -770,6 +770,7 @@ void ABveSceneActor::SetupFeatures()
 	BveVolumetric::Setup(FeatureState);
 	BveRain::Setup(FeatureState);
 	BvePost::Setup(FeatureState);
+	BveVr::Setup(FeatureState);  // VR display (-BveVR only, docs/VR.md)
 	WeatherSun = FeatureState.WeatherSun;
 	bFeaturesReady = true;
 	// The engine's sky: the sky light is tinted against its colour as well (SkyNeutral, the weak

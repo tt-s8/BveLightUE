@@ -5,6 +5,7 @@
 #include "RenderTimer.h"
 
 #include "BveFeatures.h"
+#include "BveVr.h"
 #include "BveLink.h"
 #include "BveTwoSidedRt.h"
 #include "Async/Async.h"
@@ -1125,7 +1126,10 @@ void ABveSceneActor::ApplyFrameView(const blf::Frame* Frame, const blf::Instance
 	{
 		SetupEnvironment();
 	}
-	if (ViewExtension.IsValid())
+	// VR display (docs/VR.md): the stereo projection and the field of view are the headset's, so
+	// BVE's projection is not handed over. The camera actor still goes to the driver's eye point;
+	// the headset's pose is added by the camera component (bLockToHmd, BveVr.cpp).
+	if (ViewExtension.IsValid() && !BveVr::Enabled())
 	{
 		ViewExtension->SetBveProjection(Frame->proj);
 	}
@@ -1134,7 +1138,10 @@ void ABveSceneActor::ApplyFrameView(const blf::Frame* Frame, const blf::Instance
 		// BVE view matrix: world -> camera. The camera sits at its inverse.
 		const FTransform CameraToWorld(CameraToWorldMatrix);
 		Camera->SetActorTransform(FTransform(CameraToWorld.GetRotation(), CameraToWorld.GetLocation()));
-		Camera->GetCameraComponent()->SetFieldOfView(FMath::RadiansToDegrees(2.f * FMath::Atan(1.f / FMath::Max(Frame->proj[0], 1e-6f))));
+		if (!BveVr::Enabled())
+		{
+			Camera->GetCameraComponent()->SetFieldOfView(FMath::RadiansToDegrees(2.f * FMath::Atan(1.f / FMath::Max(Frame->proj[0], 1e-6f))));
+		}
 	}
 	PlacePlugs();
 	CardProj[0] = Frame->proj[0];
@@ -1652,7 +1659,10 @@ void ABveSceneActor::Tick(float DeltaSeconds)
 		TeardownSec = 0.0;  // (a new frame's ReleaseMs: ProcessReleases, then TrimPlaces in ApplyFrame)
 		PlacesTrimmed = 0;
 		ProcessReleases();  // instance groups of what BVE gave back, a few a frame
-		Link->WaitForFrame(FrameSeq, 0.05);
+		// VR display: do not wait for BVE's next frame. The headset refreshes on its own clock
+		// (72 Hz) and the head's pose must be sampled for every one of its frames; the scene
+		// still updates when BVE sends a frame. The OpenXR frame wait paces this loop instead.
+		Link->WaitForFrame(FrameSeq, BveVr::Enabled() ? 0.0 : 0.05);
 		if (Link->ReadLatestFrame(FrameBuffer, FrameSeq))
 		{
 			ApplyFrame(FrameBuffer.GetData());
@@ -1665,6 +1675,7 @@ void ABveSceneActor::Tick(float DeltaSeconds)
 			BveVolumetric::Tick(FeatureState);
 			BveRain::Tick(FeatureState);
 			BvePost::Tick(FeatureState);
+			BveVr::Tick(FeatureState);  // VR display (-BveVR only, docs/VR.md)
 		}
 		Link->TickOutput(FrameSeq, SmoothedFrameMs, SkyOpen);
 		{

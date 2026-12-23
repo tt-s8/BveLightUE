@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdarg>
+#include <cwctype>  // towlower (the -BveVR check in readLiveSettings)
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -444,6 +445,17 @@ static void readLiveSettings(Config& c) {
         c.frameGenFps = iniInt(L"Render", L"FrameGenFps", 1) != 0;
         const std::wstring ft = iniSetting(L"Render", L"FrameGenType", L"auto");
         c.frameGenType = !_wcsicmp(ft.c_str(), L"dlss") ? 1 : !_wcsicmp(ft.c_str(), L"fsr") ? 2 : 0;
+    }
+    // VR display (docs/VR.md): frame generation is for the monitor picture. In VR mode the
+    // headset's runtime does the reprojection, and the depth/motion it would be fed here are a
+    // stereo view's, so it is forced off while [UE] Args carries -BveVR.
+    if (c.frameGen != 0) {
+        std::wstring args = c.ueArgs;
+        for (auto& ch : args) ch = (wchar_t)towlower(ch);
+        if (args.find(L"-bvevr") != std::wstring::npos) {
+            c.frameGen = 0;
+            log("config: [Render] FrameGen is off while -BveVR is in [UE] Args (VR display, docs/VR.md)");
+        }
     }
     c.showModeInTitle = iniInt(L"Render", L"ShowModeInTitle", 1) != 0;
     c.glassRain = iniInt(L"Glass", L"GlassRain", 1) != 0;

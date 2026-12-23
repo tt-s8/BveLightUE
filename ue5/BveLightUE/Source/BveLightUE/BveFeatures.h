@@ -71,6 +71,13 @@ namespace BveRain
 	void Reapply(FBveFeatureState& State);
 }
 
+// VR display (BveVr.h): not a look feature like the others, but set up and ticked with them.
+namespace BveVr
+{
+	void Setup(FBveFeatureState& State);
+	void Tick(const FBveFeatureState& State);
+}
+
 namespace BvePost
 {
 	void Setup(FBveFeatureState& State);
