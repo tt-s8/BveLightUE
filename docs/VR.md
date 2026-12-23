@@ -77,7 +77,8 @@ Quest 3S などの PC VR ヘッドセット（Quest Link / OpenXR）で、BVE �
   マップの `SpeedLimit.Begin/End` から取ります。信号現示による制限
   （`Section.SetSpeedLimit`）は、どの現示が出ているか分からないため出しません。
   ATS プラグインが無い車両では速度・位置が取れず `--` 表示になります。
-  文字は Windows の日本語システムフォント（游ゴシック等）で描きます。
+  文字はエンジン既定フォントで描きます（日本語システムフォントは実機で計測できても
+  グリフが板に届かなかったため。`-BlVrHudSystemFont=1` で游ゴシック等に戻せます）。
 - DLSS（Phase 2.2）: 利用者が入れた DLSS を使う自作 BveDLSS プラグインは、以前は
   「ビューが 1 つだけ」の場合にしか超解像を差し込まなかったため、両眼（2 ビュー）の VR では
   効いていませんでした。両眼それぞれに Streamline のビューポートを割り当て、両眼とも
@@ -313,7 +314,10 @@ Select-String -Path $log -Pattern 'vr:|DLSS' | Select-Object -First 40
   Enhanced Input の用意ができたか、HMD の接続状態を含みます）。その行を控えて
   ください。`vr: OpenXR interaction profiles in config:` の行も確認してください
   （Oculus Touch を含む一覧が出るはずです。Khronos Simple だけの場合は設定が
-  壊れています）。あわせて、ヘッドセットを被っているか、コントローラーが起きているか、
+  壊れています）。入力キーは `OculusTouch_*`（UE 5.8 の OpenXR プラグインは
+  `Profile_Hand_Identifier_Component` 形式のキー名しかバインドしません。旧
+  `MotionController_*` 名では値が常に 0 でした）。あわせて、ヘッドセットを
+  被っているか、コントローラーが起きているか、
   Link が接続できているか確認してください（OpenXR の入力はセッションがフォーカス
   状態になるまで届きません）。`controller input received` が出ていて BVE が反応
   しない場合は、BVE が管理者実行になっていないか確認してください
@@ -333,7 +337,9 @@ Select-String -Path $log -Pattern 'vr:|DLSS' | Select-Object -First 40
   `vr: HUD font measure ...`（フォントが読めたか。読めない場合はエンジン既定
   フォントに切り替わります）が出ているか確認してください。情報が取れていない
   場合でも `-- km/h` の板は出ます。板は出るのに文字だけ出なかった問題
-  （2026-12-23）は、下地の描画順と再描画不足を直しています。
+  （2026-12-23）は、日本語システムフォントのグリフがキャンバスに届いていなかった
+  ため、エンジン既定フォントを既定にし、下地タイルも外して ClearColor のみに
+  しています（`vr: HUD font engine default` の行が出ます）。
 - **計器 HUD が `--` ばかり**: 車両に ATS プラグインが無いと速度・位置が取れません。
   次の停車駅が出ない場合は d3d9 側ログの `vr hud:` 行で、停車位置が何件読めたか
   確認してください（マップに `Station[key].Put` が無い路線では出ません）。

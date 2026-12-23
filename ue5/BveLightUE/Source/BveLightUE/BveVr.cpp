@@ -332,8 +332,27 @@ void TickPanel(const FBveFeatureState& State)
 // render resolution, so 1600 px wide keeps the text at the eye's resolution with margin.
 constexpr int32 kHudTexW = 1600, kHudTexH = 1000;
 
+// The HUD text font. The engine default is the default: on the real machine the board
+// showed its dark ground with no text at all while the Japanese system font measured
+// fine (442x197), i.e. measuring worked but the glyphs never reached the canvas render
+// target (the system font's atlas is not uploaded for a canvas that no Slate widget
+// draws). The engine font's atlas is always resident, so it is the reliable path;
+// station names then draw through the engine's fallback. -BlVrHudSystemFont=1 opts back
+// into the Japanese system font file (YuGothM etc.) for comparison.
 FSlateFontInfo HudFont(float Size)
 {
+	static int32 UseSystem = -1;
+	if (UseSystem < 0)
+	{
+		UseSystem = 0;
+		FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudSystemFont="), UseSystem);
+		UE_LOG(LogBveVr, Display, TEXT("vr: HUD font %s"),
+			UseSystem ? TEXT("system font (-BlVrHudSystemFont=1)") : TEXT("engine default"));
+	}
+	if (!UseSystem)
+	{
+		return FCoreStyle::GetDefaultFontStyle(TEXT("Regular"), int32(Size));
+	}
 	static FString FontPath;
 	static bool bLooked = false;
 	if (!bLooked)
@@ -349,7 +368,8 @@ FSlateFontInfo HudFont(float Size)
 				break;
 			}
 		}
-		UE_LOG(LogBveVr, Display, TEXT("vr: HUD font %s"), FontPath.IsEmpty() ? TEXT("(engine default)") : *FontPath);
+		UE_LOG(LogBveVr, Display, TEXT("vr: HUD system font file %s"),
+			FontPath.IsEmpty() ? TEXT("(none - engine default)") : *FontPath);
 	}
 	if (!FontPath.IsEmpty())
 	{
@@ -377,15 +397,10 @@ void DrawHud(UCanvas* Canvas, int32 Width, int32 Height)
 		bDrewOnce = true;
 		UE_LOG(LogBveVr, Display, TEXT("vr: instrument HUD first drawn (%dx%d)"), Width, Height);
 	}
-	// a dark, mostly opaque ground so the text reads against any scenery. Depth matters:
-	// canvas items are batched and sorted, and on the real machine the board showed the
-	// ground with no text at all - the full-board tile must stay behind the text whatever
-	// order the batches flush in, so the ground tile is put well below (Z=-10); the text
-	// items have no Z member of their own and draw at the default depth above it.
-	FCanvasTileItem Ground(FVector2D(0, 0), FVector2D(Width, Height), FLinearColor(0.02f, 0.03f, 0.05f, 1.f));
-	Ground.BlendMode = SE_BLEND_Translucent;
-	Ground.Z = -10.f;  // FCanvasItem::Z is the depth-sort key (there is no Depth member)
-	Canvas->DrawItem(Ground);
+	// No ground tile: the render target's ClearColor (set in SetupHud) is the dark ground.
+	// A full-board tile was drawn here before and the board came out ground-only on the
+	// real machine; with the tile gone there is nothing that can cover the text, whatever
+	// order the canvas batches flush in.
 	TArray<FString> Lines;
 	HudText.ParseIntoArrayLines(Lines);
 	float Y = 28.f;
@@ -395,15 +410,15 @@ void DrawHud(UCanvas* Canvas, int32 Width, int32 Height)
 		FSlateFontInfo Font = HudFont(Size);
 		if (I == 0)
 		{
-			// If the system font cannot be measured (the file did not load as a font), fall
-			// back to the engine font so at least the speed line shows; say which happened.
-			static int32 FontCheck = -1;  // -1 unknown, 0 system font unusable, 1 usable
+			// Say once whether the chosen font measures; if it does not, fall back to the
+			// engine font so at least the speed line shows.
+			static int32 FontCheck = -1;  // -1 unknown, 0 unusable, 1 usable
 			if (FontCheck < 0 && FSlateApplication::IsInitialized())
 			{
 				const FVector2D Measured = FSlateApplication::Get().GetRenderer()->GetFontMeasureService()->Measure(Lines[I], Font);
 				FontCheck = Measured.X > 1.f ? 1 : 0;
 				UE_LOG(LogBveVr, Display, TEXT("vr: HUD font measure %.0fx%.0f for the first line (%s)"),
-					Measured.X, Measured.Y, FontCheck ? TEXT("system font") : TEXT("unusable - engine font fallback"));
+					Measured.X, Measured.Y, FontCheck ? TEXT("usable") : TEXT("unusable - engine font fallback"));
 			}
 			if (FontCheck == 0)
 			{
@@ -413,9 +428,6 @@ void DrawHud(UCanvas* Canvas, int32 Width, int32 Height)
 		FCanvasTextItem Item(FVector2D(40.f, Y), FText::FromString(Lines[I]), Font,
 			I == 0 ? FLinearColor(1.f, 1.f, 1.f, 1.f) : FLinearColor(0.85f, 0.92f, 1.f, 1.f));
 		Item.EnableShadow(FLinearColor(0.f, 0.f, 0.f, 0.9f));
-		// No depth member here: FCanvasTextItem derives from FCanvasSimpleTextItem, not
-		// FCanvasItem, so it has no Z. The ground tile's Z=-10 (above) is what keeps the
-		// full-board tile behind this text.
 		Canvas->DrawItem(Item);
 		Y += Size * 1.45f;
 	}
@@ -601,16 +613,21 @@ void TickHud(const FBveFeatureState& State)
 // The motion controllers are polled and turned into BVE key presses with SendInput. Three
 // things must line up for the OpenXR plug-in to report them, and each was missing at some
 // point, so all three are now done explicitly:
-//  1. Config/DefaultInput.ini maps every MotionController_* key (legacy mappings), because
-//     FOpenXRInput::BuildActions builds the OpenXR actions from the declared mappings - an
-//     unmapped key gets no action and is never reported.
+//  1. The keys are the EKeys OculusTouch_* ones (OculusTouch_Right_Trigger_Axis and kin).
+//     FOpenXRInput::BuildActions (UE 5.8 engine source) builds legacy actions from every
+//     EKeys key, but SuggestBindingForKey only binds a key whose name is four tokens,
+//     Profile_Hand_Identifier_Component, with a valid profile name. The old
+//     MotionController_Right_TriggerAxis names are three tokens and match no profile, so
+//     they were never bound and every value stayed at zero on the real machine
+//     (2026-12-23) however they were mapped. Config/DefaultInput.ini also maps the
+//     OculusTouch_* keys (legacy mappings) for the same reason.
 //  2. Config/DefaultEngine.ini names the interaction profiles (Oculus Touch first), so the
 //     runtime binds the Quest controllers to those actions.
-//  3. The keys are registered with EKeys if the engine has not (they are not EKeys members in
-//     UE 5.8) and read through a code-built Enhanced Input mapping context, because polling
-//     APlayerController::GetInputAnalogKeyState/IsInputKeyDown alone did not see them on the
-//     real machine (unregistered keys are not tracked in the player input state). The plain
-//     polling is kept as a second source and the two are merged.
+//  3. The values are read by polling APlayerController::GetInputAnalogKeyState/
+//     IsInputKeyDown (the legacy actions inject through the message handler) and through a
+//     code-built Enhanced Input mapping context on the same keys; the two are merged,
+//     whichever sees a control wins. The OculusTouch_* keys are real EKeys members, so no
+//     registration is needed (RegisterControllerKeys is a checked no-op for them).
 // Gamepad-style input is
 // polled by Slate whether or not this window has the focus (Slate.RequireFocusForGamepadInput
 // defaults to false), so BVE keeping the keyboard focus is fine, and the injected keys go to
@@ -753,7 +770,7 @@ void TapKey(WORD Vk)
 
 
 // Code-built Enhanced Input for the controllers (see the comment above): one action per
-// control, mapped from the MotionController_* keys, added to the local player's subsystem
+// control, mapped from the OculusTouch_* keys, added to the local player's subsystem
 // once a player controller exists. No input assets in the project.
 struct FControllerInput
 {
@@ -769,21 +786,21 @@ FControllerInput ControllerInput;
 
 void RegisterControllerKeys()
 {
-	// The MotionController_* keys are not EKeys members in UE 5.8. If nothing else has
-	// registered them, the player input does not track them; register them here (once).
+	// The OculusTouch_* keys are real EKeys members in UE 5.8, so this registers nothing;
+	// kept as a checked no-op (and a log line) in case a future engine renames them.
 	static const struct { const TCHAR* Name; bool bAxis; } Keys[] = {
-		{TEXT("MotionController_Right_TriggerAxis"), true},
-		{TEXT("MotionController_Left_TriggerAxis"), true},
-		{TEXT("MotionController_Right_Thumbstick_Y"), true},
-		{TEXT("MotionController_Left_Thumbstick_Y"), true},
-		{TEXT("MotionController_Right_FaceButton1"), false},
-		{TEXT("MotionController_Right_FaceButton2"), false},
-		{TEXT("MotionController_Left_FaceButton1"), false},
-		{TEXT("MotionController_Left_FaceButton2"), false},
-		{TEXT("MotionController_Left_Grip1"), false},
-		{TEXT("MotionController_Right_Grip1"), false},
-		{TEXT("MotionController_Right_Thumbstick"), false},
-		{TEXT("MotionController_Left_Thumbstick"), false}};
+		{TEXT("OculusTouch_Right_Trigger_Axis"), true},
+		{TEXT("OculusTouch_Left_Trigger_Axis"), true},
+		{TEXT("OculusTouch_Right_Thumbstick_Y"), true},
+		{TEXT("OculusTouch_Left_Thumbstick_Y"), true},
+		{TEXT("OculusTouch_Right_A_Click"), false},
+		{TEXT("OculusTouch_Right_B_Click"), false},
+		{TEXT("OculusTouch_Left_X_Click"), false},
+		{TEXT("OculusTouch_Left_Y_Click"), false},
+		{TEXT("OculusTouch_Left_Grip_Click"), false},
+		{TEXT("OculusTouch_Right_Grip_Click"), false},
+		{TEXT("OculusTouch_Right_Thumbstick_Click"), false},
+		{TEXT("OculusTouch_Left_Thumbstick_Click"), false}};
 	int32 Registered = 0;
 	for (const auto& K : Keys)
 	{
@@ -845,15 +862,15 @@ void SetupControllerInput(APlayerController* PC)
 		Context->MapKey(Action, FKey(KeyName));
 		return Action;
 	};
-	CI.RightTrigger = MakeAction(EInputActionValueType::Axis1D, TEXT("MotionController_Right_TriggerAxis"));
-	CI.LeftTrigger = MakeAction(EInputActionValueType::Axis1D, TEXT("MotionController_Left_TriggerAxis"));
-	CI.RightStickY = MakeAction(EInputActionValueType::Axis1D, TEXT("MotionController_Right_Thumbstick_Y"));
-	CI.LeftStickY = MakeAction(EInputActionValueType::Axis1D, TEXT("MotionController_Left_Thumbstick_Y"));
+	CI.RightTrigger = MakeAction(EInputActionValueType::Axis1D, TEXT("OculusTouch_Right_Trigger_Axis"));
+	CI.LeftTrigger = MakeAction(EInputActionValueType::Axis1D, TEXT("OculusTouch_Left_Trigger_Axis"));
+	CI.RightStickY = MakeAction(EInputActionValueType::Axis1D, TEXT("OculusTouch_Right_Thumbstick_Y"));
+	CI.LeftStickY = MakeAction(EInputActionValueType::Axis1D, TEXT("OculusTouch_Left_Thumbstick_Y"));
 	static const TCHAR* ButtonKeys[8] = {
-		TEXT("MotionController_Right_FaceButton1"), TEXT("MotionController_Right_FaceButton2"),
-		TEXT("MotionController_Left_FaceButton1"), TEXT("MotionController_Left_FaceButton2"),
-		TEXT("MotionController_Left_Grip1"), TEXT("MotionController_Right_Grip1"),
-		TEXT("MotionController_Right_Thumbstick"), TEXT("MotionController_Left_Thumbstick")};
+		TEXT("OculusTouch_Right_A_Click"), TEXT("OculusTouch_Right_B_Click"),
+		TEXT("OculusTouch_Left_X_Click"), TEXT("OculusTouch_Left_Y_Click"),
+		TEXT("OculusTouch_Left_Grip_Click"), TEXT("OculusTouch_Right_Grip_Click"),
+		TEXT("OculusTouch_Right_Thumbstick_Click"), TEXT("OculusTouch_Left_Thumbstick_Click")};
 	for (int32 I = 0; I < 8; ++I)
 	{
 		CI.Buttons[I] = MakeAction(EInputActionValueType::Boolean, ButtonKeys[I]);
@@ -919,20 +936,20 @@ void TickController(const FBveFeatureState& State)
 	{
 		return;
 	}
-	// The motion-controller keys are not EKeys members in UE 5.8; the OpenXR plug-in reports
-	// them under these FKey names (the long-standing MotionController_* names).
-	static const FKey KeyRightThumbstickY(TEXT("MotionController_Right_Thumbstick_Y"));
-	static const FKey KeyLeftThumbstickY(TEXT("MotionController_Left_Thumbstick_Y"));
-	static const FKey KeyRightTriggerAxis(TEXT("MotionController_Right_TriggerAxis"));
-	static const FKey KeyLeftTriggerAxis(TEXT("MotionController_Left_TriggerAxis"));
-	static const FKey KeyRightFace1(TEXT("MotionController_Right_FaceButton1"));
-	static const FKey KeyRightFace2(TEXT("MotionController_Right_FaceButton2"));
-	static const FKey KeyLeftFace1(TEXT("MotionController_Left_FaceButton1"));
-	static const FKey KeyLeftFace2(TEXT("MotionController_Left_FaceButton2"));
-	static const FKey KeyLeftGrip(TEXT("MotionController_Left_Grip1"));
-	static const FKey KeyRightGrip(TEXT("MotionController_Right_Grip1"));
-	static const FKey KeyRightThumbstick(TEXT("MotionController_Right_Thumbstick"));
-	static const FKey KeyLeftThumbstick(TEXT("MotionController_Left_Thumbstick"));
+	// The OculusTouch_* EKeys names: the only form FOpenXRInput::SuggestBindingForKey
+	// binds (Profile_Hand_Identifier_Component; see the comment at TickController).
+	static const FKey KeyRightThumbstickY(TEXT("OculusTouch_Right_Thumbstick_Y"));
+	static const FKey KeyLeftThumbstickY(TEXT("OculusTouch_Left_Thumbstick_Y"));
+	static const FKey KeyRightTriggerAxis(TEXT("OculusTouch_Right_Trigger_Axis"));
+	static const FKey KeyLeftTriggerAxis(TEXT("OculusTouch_Left_Trigger_Axis"));
+	static const FKey KeyRightFace1(TEXT("OculusTouch_Right_A_Click"));
+	static const FKey KeyRightFace2(TEXT("OculusTouch_Right_B_Click"));
+	static const FKey KeyLeftFace1(TEXT("OculusTouch_Left_X_Click"));
+	static const FKey KeyLeftFace2(TEXT("OculusTouch_Left_Y_Click"));
+	static const FKey KeyLeftGrip(TEXT("OculusTouch_Left_Grip_Click"));
+	static const FKey KeyRightGrip(TEXT("OculusTouch_Right_Grip_Click"));
+	static const FKey KeyRightThumbstick(TEXT("OculusTouch_Right_Thumbstick_Click"));
+	static const FKey KeyLeftThumbstick(TEXT("OculusTouch_Left_Thumbstick_Click"));
 	const float RightY = PC->GetInputAnalogKeyState(KeyRightThumbstickY);
 	const float LeftY = PC->GetInputAnalogKeyState(KeyLeftThumbstickY);
 	const float TriggerAxis[2] = {
