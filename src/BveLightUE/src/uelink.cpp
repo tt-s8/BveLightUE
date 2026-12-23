@@ -619,9 +619,22 @@ bool UeLink::launch() {
                 adapterArg);
         }
     }
-    std::vector<wchar_t> args(cfg.ueArgs.size() + exe.size() + 320);
-    swprintf(args.data(), args.size(), L"\"%s\" -BveLink=%lu -windowed -ResX=%u -ResY=%u -nosound -nosplash -unattended%s%s %s", exe.c_str(),
-             GetCurrentProcessId(), ctrl_->width, ctrl_->height, saveArg, adapterArg, cfg.ueArgs.c_str());
+    // VR display (docs/VR.md): the application's own log (the vr: lines, DLSS, OpenXR) has to be
+    // findable. Its default place (Saved\Logs of the project folder, or of %LOCALAPPDATA% with
+    // -SaveToUserDir above) was not there on the user's PC - the folder under Program Files is not
+    // written to without administrator rights, and which of the two applies depends on how BVE was
+    // started. In VR mode the log is therefore named outright (-abslog) into the same folder as
+    // this DLL's log, next to it. Outside VR nothing changes.
+    std::wstring logArg;
+    if (cfg.vrMode && !cfg.logDir.empty()) {
+        CreateDirectoryW(cfg.logDir.c_str(), nullptr);
+        const std::wstring ueLog = cfg.logDir + L"BveLightUE_ue_" + cfg.runTag + L".log";
+        logArg = L" -abslog=\"" + ueLog + L"\"";
+        log("ue: VR mode: the application's log goes to %s", narrow(ueLog).c_str());
+    }
+    std::vector<wchar_t> args(cfg.ueArgs.size() + exe.size() + logArg.size() + 320);
+    swprintf(args.data(), args.size(), L"\"%s\" -BveLink=%lu -windowed -ResX=%u -ResY=%u -nosound -nosplash -unattended%s%s%s %s", exe.c_str(),
+             GetCurrentProcessId(), ctrl_->width, ctrl_->height, saveArg, adapterArg, logArg.c_str(), cfg.ueArgs.c_str());
     // The job object ends the application (and the processes it starts) when BVE goes away, however
     // that happens. A new one for every start: a job that was ended (a hung application) takes no
     // new process (error 5, seen 2026-12-04), and the one before has nothing left in it by now (appGone).

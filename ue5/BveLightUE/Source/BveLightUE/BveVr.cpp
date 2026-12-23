@@ -489,7 +489,12 @@ void TickHud(const FBveFeatureState& State)
 // ---- Quest controller driving (phase 2.1, docs/VR.md) ----
 // The motion controllers are polled through the player controller's input state (the OpenXR
 // plug-in reports them as the MotionController_* keys) and turned into BVE key presses with
-// SendInput: the keyboard focus is on the BVE window, so the keys go there. If BVE runs as
+// SendInput. The keys only exist as OpenXR actions because Config/DefaultInput.ini maps them
+// (FOpenXRInput::BuildActions builds actions from the declared mappings; unmapped keys are
+// never reported - that was why the controllers did nothing at first). Gamepad-style input is
+// polled by Slate whether or not this window has the focus (Slate.RequireFocusForGamepadInput
+// defaults to false), so BVE keeping the keyboard focus is fine, and the injected keys go to
+// the BVE window. If BVE runs as
 // administrator and this application does not, Windows blocks the injection (UIPI) - run both
 // at the same level. Nothing here runs without -BveVR, and -BlVrController=0 turns it off.
 // Default mapping (BVE's default keys; one-handle unless -BlVrOneHandle=0). The triggers are
@@ -688,7 +693,23 @@ void TickController(const FBveFeatureState& State)
 			Buttons[0] || Buttons[1] || Buttons[2] || Buttons[3] || Buttons[4] || Buttons[5] || Buttons[6] || Buttons[7]))
 	{
 		bControllerSeen = true;
-		UE_LOG(LogBveVr, Display, TEXT("vr: controller input received"));
+		UE_LOG(LogBveVr, Display, TEXT("vr: controller input received (right trigger %.2f, left trigger %.2f, right stick Y %.2f, left stick Y %.2f)"),
+			TriggerAxis[0], TriggerAxis[1], RightY, LeftY);
+	}
+	if (!bControllerSeen)
+	{
+		// Until the first input arrives, say so now and then (and what the raw state is), so a
+		// log with no "controller input received" also shows that the polling itself ran. A
+		// handful of lines at most: every 15 s, five times.
+		static double NextWaitingLogAt = 0.0;
+		static int32 WaitingLogsLeft = 5;
+		if (WaitingLogsLeft > 0 && Now >= NextWaitingLogAt)
+		{
+			--WaitingLogsLeft;
+			NextWaitingLogAt = Now + 15.0;
+			UE_LOG(LogBveVr, Display, TEXT("vr: controller input not received yet (right trigger %.2f, left trigger %.2f, right stick Y %.2f, left stick Y %.2f; is the headset worn, the controllers awake and Link connected?)"),
+				TriggerAxis[0], TriggerAxis[1], RightY, LeftY);
+		}
 	}
 	// The repeat interval while a control is held: starts at RepeatStart, reaches RepeatMin after
 	// RepeatAccel seconds held, and is scaled by how far the control is over (Depth 0..1 past the

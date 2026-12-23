@@ -234,13 +234,31 @@ Args=-BveVR -vr -BlVrPanelDist=70 -BlVrPanelWidth=100 -BlVrPanelDrop=12 -BlVrPan
 - [ ] `Args=-RenderOffscreen` に戻すと従来のモニタ表示に戻る
 - [ ] フレームレート（ヘッドセット内がカクつかないか、酔いがないか）
 
+## ログの場所
+
+VR モード（`-BveVR`）では、UE アプリのログは d3d9.dll 側のログと同じフォルダに
+`BveLightUE_ue_native_<日時>.log` として出ます（起動時に `-abslog` で指定しています。
+既定の `Saved\Logs` は、BVE の置き場所や管理者実行かどうかで場所が変わり、Program Files
+配下では書けないことがあるためです）。フォルダは、BVE フォルダに書ける場合は
+`BVE フォルダ\BveLightUELogs\`、書けない場合は `%LOCALAPPDATA%\BveLightUE\BveLightUELogs\`
+で、d3d9.dll 側ログ（`BveLightUE_native_<日時>.log`）と同じ場所です。d3d9.dll 側ログにも
+`ue: VR mode: the application's log goes to ...` とフルパスが出ます。
+
+確認は PowerShell で、例えば:
+
+```powershell
+$log = (Get-ChildItem "$env:LOCALAPPDATA\BveLightUE\BveLightUELogs\BveLightUE_ue_*.log" |
+  Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+Select-String -Path $log -Pattern 'vr:|DLSS' | Select-Object -First 40
+```
+
 ## うまくいかないときの見分け方
 
 - **ヘッドセット内に何も出ない／Link のホームのまま**:
   OpenXR ランタイムが Meta になっていない、または Link が接続できていない可能性。
   ほかの PC VR アプリで表示できるか先に確認してください。
 - **モニタには出るがヘッドセットは真っ黒**:
-  UE アプリのログ（Development ビルド: `BveLightUE\Saved\Logs`）で `vr:` で始まる行を
+  UE アプリのログ（上の「ログの場所」）で `vr:` で始まる行を
   確認してください。`vr: -BveVR given, HMD enabled` が出ていれば HMD 有効化までは成功です。
   `not up yet` のままならランタイム側の問題です。
 - **数十秒ごとに景色がリセットされる（UE アプリ再起動ループ）**:
@@ -260,7 +278,10 @@ Args=-BveVR -vr -BlVrPanelDist=70 -BlVrPanelWidth=100 -BlVrPanelDrop=12 -BlVrPan
   板を小さく（`-BlVrPanelWidth` を下げる）と拡大のぼやけは減ります。
 - **コントローラーが効かない**: UE アプリのログに `vr: controller driving on` と
   `vr: controller input received` が出ているか確認してください。前者だけなら入力が
-  届いていません。両方出ていて BVE が反応しない場合は、BVE が管理者実行になっていないか
+  届いていません（`vr: controller input not received yet ...` が 15 秒ごとに最大 5 回出ます。
+  ヘッドセットを被っているか、コントローラーが起きているか、Link が接続できているか
+  確認してください。OpenXR の入力はセッションがフォーカス状態になるまで届きません）。
+  両方出ていて BVE が反応しない場合は、BVE が管理者実行になっていないか
   確認してください（上の「管理者実行の注意」）。
 - **頭を振ると景色が遅れてついてくる・酔う**: 画質を下げてフレームレートを確保して
   ください（Quality=low、ScreenPercent を下げる、72Hz 固定）。
