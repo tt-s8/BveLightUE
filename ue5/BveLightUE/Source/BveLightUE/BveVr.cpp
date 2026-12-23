@@ -380,7 +380,8 @@ void DrawHud(UCanvas* Canvas, int32 Width, int32 Height)
 	// a dark, mostly opaque ground so the text reads against any scenery. Depth matters:
 	// canvas items are batched and sorted, and on the real machine the board showed the
 	// ground with no text at all - the full-board tile must stay behind the text whatever
-	// order the batches flush in, so the ground is put well below and the text well above.
+	// order the batches flush in, so the ground tile is put well below (Z=-10); the text
+	// items have no Z member of their own and draw at the default depth above it.
 	FCanvasTileItem Ground(FVector2D(0, 0), FVector2D(Width, Height), FLinearColor(0.02f, 0.03f, 0.05f, 1.f));
 	Ground.BlendMode = SE_BLEND_Translucent;
 	Ground.Z = -10.f;  // FCanvasItem::Z is the depth-sort key (there is no Depth member)
@@ -412,7 +413,9 @@ void DrawHud(UCanvas* Canvas, int32 Width, int32 Height)
 		FCanvasTextItem Item(FVector2D(40.f, Y), FText::FromString(Lines[I]), Font,
 			I == 0 ? FLinearColor(1.f, 1.f, 1.f, 1.f) : FLinearColor(0.85f, 0.92f, 1.f, 1.f));
 		Item.EnableShadow(FLinearColor(0.f, 0.f, 0.f, 0.9f));
-		Item.Z = 10.f;  // above the ground tile, whatever the batch order (above)
+		// No depth member here: FCanvasTextItem derives from FCanvasSimpleTextItem, not
+		// FCanvasItem, so it has no Z. The ground tile's Z=-10 (above) is what keeps the
+		// full-board tile behind this text.
 		Canvas->DrawItem(Item);
 		Y += Size * 1.45f;
 	}
