@@ -10,7 +10,7 @@ namespace BveLightUESettings
 {
     // Heading: a title (Label) and an optional note (Help) between groups of a tab, not a setting.
     // Action: a button (Label) that does something (Key names what; SettingsPanel.RunAction), not a setting.
-    internal enum Kind { Bool, Choice, Combo, Int, Text, Path, Key, Hotkey, Heading, Action }
+    internal enum Kind { Bool, Choice, Combo, Int, Float, Text, Path, Key, Hotkey, Heading, Action }
 
     internal sealed class Setting
     {
@@ -19,7 +19,13 @@ namespace BveLightUESettings
         public Kind Kind;
         public string[] Values, Labels;  // Choice / Combo
         public int Min, Max;             // Int
+        public double FMin, FMax, Step;  // Float
+        public int Decimals;             // Float
         public int Width = 160;          // Text / Path
+        // VR settings (docs/VR.md): the value is a "-BlVr...=value" token inside [UE] Args, not a
+        // key of its own (VrArgs.cs). Token is its name; VrSwitch is the -BveVR -vr pair itself.
+        public string Token;
+        public bool VrSwitch;
     }
 
     internal sealed class Category
@@ -104,6 +110,36 @@ namespace BveLightUESettings
                 s.Labels[i] = bar < 0 ? pairs[i] : pairs[i].Substring(bar + 1);
             }
             Items.Add(s);
+            return this;
+        }
+
+        // The VR settings: tokens of [UE] Args (VrArgs.cs). A value at its default is written as
+        // no token at all. All of them restart only the Unreal application (the caller says so
+        // with Applies), because the application reads them from its command line at its start.
+        public Category VrSwitch(string label, string help)
+        {
+            Items.Add(new Setting { Label = label, Help = help, Default = "0", Kind = Kind.Bool, VrSwitch = true });
+            return this;
+        }
+        public Category VrBool(string token, string label, string def, string help)
+        {
+            Items.Add(new Setting { Token = token, Label = label, Default = def, Help = help, Kind = Kind.Bool });
+            return this;
+        }
+        public Category VrInt(string token, string label, int def, int min, int max, string help)
+        {
+            Items.Add(new Setting { Token = token, Label = label, Default = def.ToString(CultureInfo.InvariantCulture), Help = help, Kind = Kind.Int, Min = min, Max = max });
+            return this;
+        }
+        public Category VrFloat(string token, string label, string def, double min, double max, int decimals, double step, string help)
+        {
+            Items.Add(new Setting { Token = token, Label = label, Default = def, Help = help, Kind = Kind.Float, FMin = min, FMax = max, Decimals = decimals, Step = step });
+            return this;
+        }
+        public Category VrChoice(string token, string label, string def, string help, params string[] pairs)
+        {
+            AddChoice(Kind.Combo, null, null, label, def, help, pairs);
+            Items[Items.Count - 1].Token = token;
             return this;
         }
     }
@@ -217,6 +253,19 @@ namespace BveLightUESettings
     {
         public const string DefaultHotkey = "Ctrl+Shift+F9";
 
+        // The BVE keys a controller operation can send (BveVr.cpp ParseVk): a letter or digit,
+        // or one of the named keys. Typed values are taken too (the editor is a combo box).
+        private static string[] VrKeyChoices()
+        {
+            var l = new List<string>();
+            for (char c = 'A'; c <= 'Z'; c++) l.Add(c.ToString());
+            for (char c = '0'; c <= '9'; c++) l.Add(c.ToString());
+            l.AddRange(new[] { "Enter", "Space", "Comma|Comma (,)", "Period|Period (.)", "Up", "Down", "Left", "Right",
+                               "Home", "End", "Delete", "Backspace", "Escape", "Tab" });
+            for (int i = 1; i <= 12; i++) l.Add("F" + i);
+            return l.ToArray();
+        }
+
         public static List<Category> Build()
         {
             var list = new List<Category>();
@@ -278,6 +327,53 @@ namespace BveLightUESettings
                 .Key("UE", "HighBeamKey", "前照灯のロー / ハイ", 75, "前照灯のキーと同じなら Shift+キー")
                 .Hotkey("Settings", "Key", "この設定ウィンドウを開く", DefaultHotkey, "例 Ctrl+Shift+F9"));
 
+            // VR display (the fork's addition, docs/VR.md): every item is a token of [UE] Args
+            // (VrArgs.cs), read by the Unreal application at its start, so a change restarts only
+            // the application. The key names are the ones BveVr.cpp ParseVk takes.
+            string[] vrKeys = VrKeyChoices();
+            list.Add(new Category("VR", "Quest などの PC VR ヘッドセット (Quest Link / OpenXR) で景色を立体視する設定です。変更は UE アプリの再起動で反映されます (BVE の再起動は不要)。")
+                .Heading("VR 表示", null)
+                .VrSwitch("VR 表示を使う", "オン: [UE] Args に -BveVR -vr を入れ、-RenderOffscreen を外す / オフ: 戻す。ヘッドセットは Quest Link で接続しておく")
+                .Applies(Category.AfterAppRestart)
+                .VrInt("-BlVrPanelKey", "板の切替キー (運転台 / 計器 / 非表示)", 122, 0, 255, "仮想キーコード (122 = F11、0 = なし)。左グリップでも切り替わる")
+                .Applies(Category.AfterAppRestart)
+
+                .Heading("コントローラー操作", "トリガー長押しで力行・ブレーキのノッチが連続で入ります。BVE が管理者実行だとキー注入が止められて効きません (BVE を通常実行に)。")
+                .VrBool("-BlVrController", "コントローラーで運転する", "1", null).Applies(Category.AfterAppRestart)
+                .VrBool("-BlVrOneHandle", "ワンハンドル車両", "1", "オフ: ツーハンドル (ブレーキは . と , のキー)").Applies(Category.AfterAppRestart)
+                .VrFloat("-BlVrRepeatStart", "長押しリピートの初期間隔 (秒)", "0.2", 0.03, 1, 3, 0.01, null).Applies(Category.AfterAppRestart)
+                .VrFloat("-BlVrRepeatMin", "長押しリピートの最速間隔 (秒)", "0.045", 0.02, 1, 3, 0.005, "深く長く押したときの間隔 (0.045 = 毎秒 20 ノッチ超)").Applies(Category.AfterAppRestart)
+                .VrFloat("-BlVrRepeatAccel", "最速になるまでの長押し時間 (秒)", "0.9", 0.1, 5, 2, 0.1, null).Applies(Category.AfterAppRestart)
+
+                .Heading("コントローラーのキー割り当て", "コントローラーの操作で BVE に送るキーです。")
+                .VrChoice("-BlVrKeyPowerUp", "力行ノッチ上げ (右トリガー・右スティック上)", "Z", null, vrKeys).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyPowerDown", "力行を中立へ (右スティック下)", "A", null, vrKeys).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyBrakeUp", "ブレーキノッチ上げ (左トリガー・左スティック下)", "Q", "ツーハンドル車両の既定は . (Period)", vrKeys).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyBrakeDown", "ブレーキを緩める (左スティック上)", "A", "ツーハンドル車両の既定は , (Comma)", vrKeys).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyHorn", "警笛 (A ボタン)", "Enter", null, vrKeys).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyAts", "ATS 確認 (B ボタン)", "Space", null, vrKeys).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyReverserF", "レバーサー前進 (X ボタン)", "Up", null, vrKeys).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyReverserB", "レバーサー後退 (Y ボタン)", "Down", null, vrKeys).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyReset1", "保安装置リセット 1 (右スティック押し込み)", "Delete", null, vrKeys).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyReset2", "保安装置リセット 2 (左スティック押し込み)", "End", null, vrKeys).Applies(Category.AfterAppRestart)
+
+                .Heading("運転台パネルの板", "眼点の前に置く運転台パネルの板です。解像度は BVE ウィンドウの大きさに依ります。")
+                .VrBool("-BlVrPanel", "運転台パネルの板を使う", "1", "オフにすると計器 HUD の板も出ない").Applies(Category.AfterAppRestart)
+                .VrInt("-BlVrPanelDist", "距離 (cm)", 70, 20, 300, null).Applies(Category.AfterAppRestart)
+                .VrInt("-BlVrPanelWidth", "幅 (cm)", 100, 20, 400, null).Applies(Category.AfterAppRestart)
+                .VrInt("-BlVrPanelDrop", "眼点より下げる量 (cm)", 12, -50, 100, null).Applies(Category.AfterAppRestart)
+                .VrInt("-BlVrPanelTilt", "傾き (度、上端を遠ざける)", 12, -45, 45, null).Applies(Category.AfterAppRestart)
+                .VrFloat("-BlVrPanelAlpha", "不透明度 (倍率)", "1.35", 0.1, 3, 2, 0.05, "スタフなど半透明部分が薄く見えるときに上げる").Applies(Category.AfterAppRestart)
+                .VrFloat("-BlVrPanelGain", "明るさ (倍率)", "1.1", 0.1, 3, 2, 0.05, null).Applies(Category.AfterAppRestart)
+                .VrFloat("-BlVrPanelBacking", "暗い下地の濃さ", "0.3", 0, 0.9, 2, 0.05, "0 = 下地なし。白い文字が景色に埋もれるときに上げる").Applies(Category.AfterAppRestart)
+
+                .Heading("計器 HUD", "速度・次の停車駅と時刻・停止位置・制限速度を文字で出す板です (板の切替キーで表示)。")
+                .VrBool("-BlVrHud", "計器 HUD を使う", "1", null).Applies(Category.AfterAppRestart)
+                .VrInt("-BlVrHudDist", "距離 (cm)", 65, 20, 300, null).Applies(Category.AfterAppRestart)
+                .VrInt("-BlVrHudWidth", "幅 (cm)", 62, 20, 300, null).Applies(Category.AfterAppRestart)
+                .VrInt("-BlVrHudDrop", "眼点より下げる量 (cm)", 16, -50, 100, null).Applies(Category.AfterAppRestart)
+                .VrInt("-BlVrHudTilt", "傾き (度、上端を遠ざける)", 12, -45, 45, null).Applies(Category.AfterAppRestart));
+
             list.Add(new Category("高度な設定", "ふだんは変える必要のない設定です。項目にマウスを重ねると、設定ファイル (bvelightue.ini) のキーの名前が出ます。")
                 .Heading("UE5 の描画", null)
                 .Int("UE", "ScreenPercent", "描画解像度 (%)", 0, 0, 100,
@@ -326,7 +422,7 @@ namespace BveLightUESettings
 
                 .Heading("UE5 アプリ", null)
                 .Path("UE", "Path", "UE5 アプリ (BveLightUE.exe)", "", null).Applies(Category.AfterAppRestart)
-                .Text("UE", "Args", "UE5 アプリの追加引数", "-RenderOffscreen", 420, "-RenderOffscreen は残す。-Bl... の一覧は bvelightue.ini のコメント").Applies(Category.PartlyAppRestart)
+                .Text("UE", "Args", "UE5 アプリの追加引数", "-RenderOffscreen", 420, "VR の設定は「VR」タブで。-Bl... の一覧は bvelightue.ini のコメント").Applies(Category.PartlyAppRestart)
                 .Bool("UE", "TextureThreads", "テクスチャを別スレッドで準備", "1", null).Restart()
                 .Int("UE", "NewPerFrameMs", "新しい物の準備時間 (ms/フレーム)", 4, 0, 100, "多いと早く出るが駅で一瞬止まる。0 = 制限なし").Restart()
                 .Int("UE", "LayerStepTenthMm", "重なった面のずらし (0.1 mm)", 40, 0, 1000, null).Restart()

@@ -110,7 +110,8 @@ namespace BveLightUESettings
                 var label = new Label { Text = s.Label, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 6, 8, 3) };
                 row.Editor = MakeEditor(s, row);
                 row.State = new Label { AutoSize = true, Anchor = AnchorStyles.Left, ForeColor = SystemColors.GrayText, MaximumSize = new Size(260, 0), Margin = new Padding(8, 6, 3, 3) };
-                string tip = "[" + s.Section + "] " + s.Key + (s.Help != null ? "\n" + s.Help : "");
+                string tip = (s.VrSwitch ? "[UE] Args の -BveVR -vr" : s.Token != null ? "[UE] Args の " + s.Token : "[" + s.Section + "] " + s.Key)
+                             + (s.Help != null ? "\n" + s.Help : "");
                 tips.SetToolTip(label, tip);
                 tips.SetToolTip(row.Editor, tip);
                 // when a change takes effect, for the settings that do not apply at once
@@ -188,6 +189,24 @@ namespace BveLightUESettings
                     };
                     return n;
                 }
+                case Kind.Float:
+                {
+                    var n = new NumericUpDown
+                    {
+                        Width = 90,
+                        DecimalPlaces = s.Decimals,
+                        Minimum = (decimal)s.FMin,
+                        Maximum = (decimal)s.FMax,
+                        Increment = (decimal)s.Step
+                    };
+                    n.ValueChanged += delegate { if (n.Value != row.Loaded) changed(n, EventArgs.Empty); };
+                    n.KeyUp += delegate
+                    {
+                        decimal typed;
+                        if (!decimal.TryParse(n.Text, NumberStyles.Number, CultureInfo.CurrentCulture, out typed) || typed != row.Loaded) changed(n, EventArgs.Empty);
+                    };
+                    return n;
+                }
                 case Kind.Key:
                 {
                     var cb = new ComboBox { Width = 90, DropDownStyle = ComboBoxStyle.DropDown };
@@ -240,7 +259,10 @@ namespace BveLightUESettings
             {
                 foreach (Row r in rows)
                 {
-                    string v = Ini.Read(r.S.Section, r.S.Key);
+                    // the VR settings live in [UE] Args (VrArgs.cs), the others in their own key
+                    string v = r.S.VrSwitch ? (VrArgs.VrEnabled() ? "1" : "0")
+                             : r.S.Token != null ? VrArgs.Read(r.S.Token)
+                             : Ini.Read(r.S.Section, r.S.Key);
                     SetEditor(r, v ?? r.S.Default);
                     r.Dirty = false;
                     ShowState(r);
@@ -272,6 +294,12 @@ namespace BveLightUESettings
                 case Kind.Bool: return v == (s.Default == "1" ? "1" : "0");
                 case Kind.Int:
                 case Kind.Key: return v == s.Default;  // both are written as plain numbers
+                case Kind.Float:
+                {
+                    decimal a, b;
+                    return decimal.TryParse(v, NumberStyles.Number, CultureInfo.InvariantCulture, out a)
+                        && decimal.TryParse(s.Default, NumberStyles.Number, CultureInfo.InvariantCulture, out b) && a == b;
+                }
                 case Kind.Choice:
                 case Kind.Combo:
                     // an empty default ("既定 (epic)") is also met by choosing what it stands for ("epic")
@@ -286,6 +314,7 @@ namespace BveLightUESettings
             switch (s.Kind)
             {
                 case Kind.Bool: return s.Default == "1" ? "オン" : "オフ";
+                case Kind.Float: return s.Default;
                 case Kind.Key: return KeyNames.Name(int.Parse(s.Default, CultureInfo.InvariantCulture));
                 case Kind.Choice:
                 case Kind.Combo:
@@ -342,6 +371,16 @@ namespace BveLightUESettings
                     r.Loaded = n.Value;
                     break;
                 }
+                case Kind.Float:
+                {
+                    var n = (NumericUpDown)r.Editor;
+                    decimal x;
+                    if (!decimal.TryParse(v, NumberStyles.Number, CultureInfo.InvariantCulture, out x))
+                        x = decimal.Parse(s.Default, CultureInfo.InvariantCulture);
+                    n.Value = Math.Max(n.Minimum, Math.Min(n.Maximum, x));
+                    r.Loaded = n.Value;
+                    break;
+                }
                 case Kind.Key:
                 {
                     int vk;
@@ -380,6 +419,9 @@ namespace BveLightUESettings
                     return cb.Text.Trim();
                 }
                 case Kind.Int: return ((int)((NumericUpDown)r.Editor).Value).ToString(CultureInfo.InvariantCulture);
+                case Kind.Float:
+                    // as the application reads it: invariant, no trailing zeros ("0.2", "0.045")
+                    return ((NumericUpDown)r.Editor).Value.ToString("0.###", CultureInfo.InvariantCulture);
                 case Kind.Key:
                 {
                     int vk = KeyNames.Parse(((ComboBox)r.Editor).Text);
@@ -398,6 +440,12 @@ namespace BveLightUESettings
             }
         }
 
+        // the [UE] Args text row before the VR token rows (Save)
+        private static int ArgsRank(Row r)
+        {
+            return r.S.Section == "UE" && r.S.Key == "Args" ? 0 : 1;
+        }
+
         // Writes only the settings the user changed; everything else in the file stays as it is.
         public bool Save()
         {
@@ -411,15 +459,37 @@ namespace BveLightUESettings
                 changes.Add(new KeyValuePair<Row, string>(r, v));
             }
             if (changes.Count == 0) { SetStatus("変更はありません。", false); return true; }
+            // The [UE] Args text itself first: the VR tokens are then put into the value just
+            // written, instead of the one from before this save.
+            changes.Sort(delegate(KeyValuePair<Row, string> a, KeyValuePair<Row, string> b)
+            {
+                return ArgsRank(a.Key).CompareTo(ArgsRank(b.Key));
+            });
             var names = new List<string>();
             int later = 0;
             foreach (var ch in changes)
             {
                 if (ch.Key.S.When != null) later++;
-                Ini.Write(ch.Key.S.Section, ch.Key.S.Key, ch.Value);
+                Setting s = ch.Key.S;
+                if (s.VrSwitch)
+                {
+                    VrArgs.SetVrEnabled(ch.Value == "1");
+                    names.Add("[UE] Args " + (ch.Value == "1" ? "-BveVR -vr" : "-RenderOffscreen"));
+                }
+                else if (s.Token != null)
+                {
+                    // at its default the token is taken out: Args keeps only what differs
+                    bool isDefault = IsDefault(ch.Key);
+                    VrArgs.Write(s.Token, isDefault ? null : ch.Value);
+                    names.Add("[UE] Args " + s.Token + (isDefault ? " (既定に戻す)" : "=" + ch.Value));
+                }
+                else
+                {
+                    Ini.Write(s.Section, s.Key, ch.Value);
+                    names.Add("[" + s.Section + "] " + s.Key + "=" + ch.Value);
+                }
                 ch.Key.Dirty = false;
                 ShowState(ch.Key);
-                names.Add("[" + ch.Key.S.Section + "] " + ch.Key.S.Key + "=" + ch.Value);
             }
             Entry.Log("saved " + string.Join(", ", names.ToArray()));
             // d3d9.dll notices the file within a second and applies what it can (its log lists each change)

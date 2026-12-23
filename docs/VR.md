@@ -96,7 +96,16 @@ $env:UE_ROOT = 'C:\Program Files\Epic Games\UE_5.8'
 
 ## 設定（bvelightue.ini）
 
-`[UE] Args` を次のように書き換えます（`-RenderOffscreen` を外し、`-BveVR -vr` を入れます）。
+設定ウィンドウ（Ctrl+Shift+F9、または BVE の右クリックメニュー）の「VR」タブで、
+VR 表示の入／切、コントローラー操作とキー割り当て、長押しリピート、運転台パネルと
+計器 HUD の板の位置・大きさ・濃さを GUI で変更できます。保存すると実際に読まれる
+ini（`%LOCALAPPDATA%\BveLightUE\bvelightue.ini` など）の `[UE] Args` の VR 関連の
+引数だけが書き換わり、ほかの手書きの引数はそのまま残ります。既定値に戻した項目は
+引数自体が取り除かれます。変更は UE アプリの自動再起動で反映されます
+（BVE の再起動は不要です）。
+
+ini を直接編集する場合は、`[UE] Args` を次のように書き換えます
+（`-RenderOffscreen` を外し、`-BveVR -vr` を入れます）。
 
 ```ini
 [UE]
