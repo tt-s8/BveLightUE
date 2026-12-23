@@ -3,6 +3,10 @@
 // eye point (phase 2: BVE draws the panel apart into shared textures, blformat.h panelWanted;
 // here it is copied into a texture on a quad attached to the camera actor - the eye point rig,
 // not the HMD-locked component, so the panel stays where the cab is while the head moves).
+// Phase 2.1 adds the panel shown/hidden toggle (F11 / left grip), contrast compensation for the
+// premultiplied panel picture (Tint alpha/gain and a dark backing board), and Quest controller
+// driving: the motion controllers are polled through the player controller's input state and
+// turned into BVE key presses with SendInput (the focus is on the BVE window).
 //
 // On only with -BveVR on the command line (the [UE] Args of bvelightue.ini, without
 // -RenderOffscreen). Without it nothing here runs and the application behaves as before.
@@ -34,7 +38,8 @@ namespace BveVr
 
 	/** Every frame (after the other features): retries enabling the HMD while it is not up yet
 	 *  (the headset may connect after the application starts), recentres once when it first comes
-	 *  up, recentres on F12, and takes the newest panel picture from BVE. The key is polled with
-	 *  GetAsyncKeyState because the focus is on the BVE window, not on this application's window. */
+	 *  up, recentres on F12, toggles the cab panel on F11, polls the Quest controllers and sends
+	 *  the mapped keys to BVE, and takes the newest panel picture from BVE. The keys are polled
+	 *  with GetAsyncKeyState because the focus is on the BVE window, not on this application's. */
 	void Tick(const FBveFeatureState& State);
 }

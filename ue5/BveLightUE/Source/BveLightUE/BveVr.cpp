@@ -10,7 +10,9 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
+#include "GameFramework/PlayerController.h"
 #include "HeadMountedDisplayFunctionLibrary.h"  // XRBase module (UE 5.3+)
+#include "InputCoreTypes.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshDescription.h"
@@ -46,15 +48,39 @@ void Recenter(const TCHAR* Why)
 // line ([UE] Args) for a vehicle whose panel sits elsewhere: -BlVrPanelDist=, -BlVrPanelWidth=,
 // -BlVrPanelDrop= (centimetres), -BlVrPanelTilt= (degrees, top away), -BlVrPanel=0 (no board).
 constexpr float kPanelDistanceCm = 70.f;
-constexpr float kPanelWidthCm = 110.f;
-constexpr float kPanelDropCm = 10.f;
+constexpr float kPanelWidthCm = 100.f;  // was 110: less magnification of a window-sized picture
+constexpr float kPanelDropCm = 12.f;
 constexpr float kPanelTiltDeg = 12.f;
 
 UStaticMeshComponent* PanelBoard = nullptr;
+UStaticMeshComponent* PanelBacking = nullptr;  // dark board just behind the panel (contrast)
 UMaterialInstanceDynamic* PanelMaterial = nullptr;
 UTexture2D* PanelTexture = nullptr;   // held here: copies into it may be in flight (CopyLatestPanel)
 FIntPoint PanelTextureSize = FIntPoint::ZeroValue;
-bool bPanelShown = false;
+bool bPanelShown = false;        // a panel picture has arrived
+bool bPanelUserVisible = true;   // F11 / left grip toggles this
+bool bPanelKeyWasDown = false;
+int32 PanelToggleVk = 0x7A;      // F11; -BlVrPanelKey=<virtual-key code>, 0 = no key
+
+void ApplyPanelVisibility()
+{
+	const bool bVisible = bPanelShown && bPanelUserVisible;
+	if (PanelBoard)
+	{
+		PanelBoard->SetVisibility(bVisible);
+	}
+	if (PanelBacking)
+	{
+		PanelBacking->SetVisibility(bVisible);
+	}
+}
+
+void TogglePanel(const TCHAR* Why)
+{
+	bPanelUserVisible = !bPanelUserVisible;
+	ApplyPanelVisibility();
+	UE_LOG(LogBveVr, Display, TEXT("vr: cab panel %s (%s)"), bPanelUserVisible ? TEXT("shown") : TEXT("hidden"), Why);
+}
 
 void SetupPanel(FBveFeatureState& State)
 {
@@ -69,6 +95,19 @@ void SetupPanel(FBveFeatureState& State)
 	FParse::Value(FCommandLine::Get(), TEXT("-BlVrPanelWidth="), Width);
 	FParse::Value(FCommandLine::Get(), TEXT("-BlVrPanelDrop="), Drop);
 	FParse::Value(FCommandLine::Get(), TEXT("-BlVrPanelTilt="), Tilt);
+	FParse::Value(FCommandLine::Get(), TEXT("-BlVrPanelKey="), PanelToggleVk);
+	// The picture's colour is premultiplied by its alpha (blformat.h), and the translucent
+	// material multiplies by the alpha again when blending, so half-transparent parts (the
+	// timetable overlay, glass) come out washed out over a bright view. Tint compensates:
+	// its alpha scales the opacity, its colour the brightness. A dark backing board behind
+	// the panel (alpha -BlVrPanelBacking=, 0 = none) restores contrast for white overlays.
+	float PanelAlpha = 1.35f, PanelGain = 1.1f, PanelBackingAlpha = 0.30f;
+	FParse::Value(FCommandLine::Get(), TEXT("-BlVrPanelAlpha="), PanelAlpha);
+	FParse::Value(FCommandLine::Get(), TEXT("-BlVrPanelGain="), PanelGain);
+	FParse::Value(FCommandLine::Get(), TEXT("-BlVrPanelBacking="), PanelBackingAlpha);
+	PanelAlpha = FMath::Clamp(PanelAlpha, 0.1f, 3.f);
+	PanelGain = FMath::Clamp(PanelGain, 0.1f, 3.f);
+	PanelBackingAlpha = FMath::Clamp(PanelBackingAlpha, 0.f, 0.9f);
 	Distance = FMath::Clamp(Distance, 20.f, 300.f);
 	Width = FMath::Clamp(Width, 20.f, 400.f);
 	// The board's height follows the panel picture's shape once it is known (TickPanel scales the
@@ -124,6 +163,7 @@ void SetupPanel(FBveFeatureState& State)
 		return;
 	}
 	PanelMaterial = UMaterialInstanceDynamic::Create(Parent, State.Owner);
+	PanelMaterial->SetVectorParameterValue(TEXT("Tint"), FLinearColor(PanelGain, PanelGain, PanelGain, PanelAlpha));
 	PanelBoard = NewObject<UStaticMeshComponent>(State.Camera);
 	PanelBoard->SetMobility(EComponentMobility::Movable);
 	PanelBoard->SetStaticMesh(Mesh);
@@ -140,8 +180,29 @@ void SetupPanel(FBveFeatureState& State)
 	PanelBoard->SetRelativeScale3D(FVector(1.f, Width, Width * 9.f / 16.f));  // until the picture's shape is known
 	PanelBoard->SetVisibility(false);  // until the first panel picture arrives (TickPanel)
 	PanelBoard->RegisterComponent();
-	UE_LOG(LogBveVr, Display, TEXT("vr: cab panel board %.0f cm ahead, %.0f cm wide, drop %.0f cm, tilt %.0f deg"),
-		Distance, Width, Drop, Tilt);
+	if (PanelBackingAlpha > 0.f)
+	{
+		// Same mesh and parent material, black with the backing alpha, 1.5 cm behind the panel.
+		// Its texture parameter stays the parent's white, so it is a plain dark board.
+		UMaterialInstanceDynamic* BackingMaterial = UMaterialInstanceDynamic::Create(Parent, State.Owner);
+		BackingMaterial->SetVectorParameterValue(TEXT("Tint"), FLinearColor(0.f, 0.f, 0.f, PanelBackingAlpha));
+		PanelBacking = NewObject<UStaticMeshComponent>(State.Camera);
+		PanelBacking->SetMobility(EComponentMobility::Movable);
+		PanelBacking->SetStaticMesh(Mesh);
+		PanelBacking->SetMaterial(0, BackingMaterial);
+		PanelBacking->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		PanelBacking->SetCanEverAffectNavigation(false);
+		PanelBacking->SetCastShadow(false);
+		PanelBacking->SetReceivesDecals(false);
+		PanelBacking->SetupAttachment(State.Camera->GetRootComponent());
+		PanelBacking->SetRelativeLocation(FVector(Distance + 1.5f, 0.f, -Drop));
+		PanelBacking->SetRelativeRotation(FRotator(-Tilt, 0.f, 0.f));
+		PanelBacking->SetRelativeScale3D(PanelBoard->GetRelativeScale3D());
+		PanelBacking->SetVisibility(false);
+		PanelBacking->RegisterComponent();
+	}
+	UE_LOG(LogBveVr, Display, TEXT("vr: cab panel board %.0f cm ahead, %.0f cm wide, drop %.0f cm, tilt %.0f deg, alpha %.2f, gain %.2f, backing %.2f"),
+		Distance, Width, Drop, Tilt, PanelAlpha, PanelGain, PanelBackingAlpha);
 }
 
 void TickPanel(const FBveFeatureState& State)
@@ -156,7 +217,7 @@ void TickPanel(const FBveFeatureState& State)
 		if (bPanelShown)
 		{
 			bPanelShown = false;
-			PanelBoard->SetVisibility(false);
+			ApplyPanelVisibility();
 		}
 		return;
 	}
@@ -173,6 +234,8 @@ void TickPanel(const FBveFeatureState& State)
 		New->AddToRoot();
 		New->SRGB = true;
 		New->NeverStream = true;
+		New->Filter = TF_Trilinear;  // no mip chain (the picture is copied in every frame), but
+		                             // trilinear keeps the minified board from shimmering as much
 		New->AddressX = TA_Clamp;
 		New->AddressY = TA_Clamp;
 		New->UpdateResource();
@@ -180,14 +243,238 @@ void TickPanel(const FBveFeatureState& State)
 		PanelTextureSize = Size;
 		PanelMaterial->SetTextureParameterValue(TEXT("Tex"), PanelTexture);
 		const FVector Scale = PanelBoard->GetRelativeScale3D();
-		PanelBoard->SetRelativeScale3D(FVector(Scale.X, Scale.Y, Scale.Y * (float)Size.Y / (float)Size.X));
+		const FVector NewScale(Scale.X, Scale.Y, Scale.Y * (float)Size.Y / (float)Size.X);
+		PanelBoard->SetRelativeScale3D(NewScale);
+		if (PanelBacking)
+		{
+			PanelBacking->SetRelativeScale3D(NewScale);
+		}
 		UE_LOG(LogBveVr, Display, TEXT("vr: cab panel picture %dx%d"), Size.X, Size.Y);
 	}
 	State.Link->CopyLatestPanel(PanelTexture);
 	if (!bPanelShown)
 	{
 		bPanelShown = true;
-		PanelBoard->SetVisibility(true);
+		ApplyPanelVisibility();
+	}
+}
+// ---- Quest controller driving (phase 2.1, docs/VR.md) ----
+// The motion controllers are polled through the player controller's input state (the OpenXR
+// plug-in reports them as the MotionController_* keys) and turned into BVE key presses with
+// SendInput: the keyboard focus is on the BVE window, so the keys go there. If BVE runs as
+// administrator and this application does not, Windows blocks the injection (UIPI) - run both
+// at the same level. Nothing here runs without -BveVR, and -BlVrController=0 turns it off.
+// Default mapping (BVE's default keys; one-handle unless -BlVrOneHandle=0):
+//   right stick up/down   Z / A          power notch up / toward neutral
+//   left stick down/up    Q / A          brake notch up / toward neutral (one-handle)
+//                         . / ,          brake notch up / down (two-handle, -BlVrOneHandle=0)
+//   right trigger (hold)  Enter          horn
+//   left trigger (hold)   Space          ATS acknowledgement
+//   A / B                 Up / Down      reverser forward / backward
+//   X / Y                 Delete / End   safety-system reset (as the vehicle defines them)
+//   left grip             (internal)     cab panel shown/hidden, like F11
+//   right grip            (internal)     recentre, like F12
+// Each BVE key can be changed: -BlVrKeyPowerUp=Z -BlVrKeyPowerDown=A -BlVrKeyBrakeUp=Q
+// -BlVrKeyBrakeDown=A -BlVrKeyHorn=Enter -BlVrKeyAts=Space -BlVrKeyReverserF=Up
+// -BlVrKeyReverserB=Down -BlVrKeyReset1=Delete -BlVrKeyReset2=End (a letter/digit, or Enter,
+// Space, Comma, Period, Up, Down, Left, Right, Home, End, Delete, Backspace, F1-F12).
+struct FControllerKeys
+{
+	bool bEnabled = true;
+	bool bOneHandle = true;
+	WORD PowerUp = 'Z', PowerDown = 'A', BrakeUp = 'Q', BrakeDown = 'A';
+	WORD Horn = VK_RETURN, Ats = VK_SPACE;
+	WORD ReverserF = VK_UP, ReverserB = VK_DOWN;
+	WORD Reset1 = VK_DELETE, Reset2 = VK_END;
+	bool bParsed = false;
+};
+FControllerKeys ControllerKeys;
+bool bControllerSeen = false;
+double NextStickAt[2] = {0.0, 0.0};       // right, left: next notch repeat (FPlatformTime::Seconds)
+bool bButtonWasDown[8] = {};               // A, B, X, Y, left grip, right grip, right trigger, left trigger
+struct FPendingKeyUp { WORD Vk; double At; };
+TArray<FPendingKeyUp> PendingKeyUps;
+
+WORD ParseVk(const TCHAR* Arg, WORD Default)
+{
+	FString Value;
+	if (!FParse::Value(FCommandLine::Get(), Arg, Value) || Value.IsEmpty())
+	{
+		return Default;
+	}
+	Value = Value.ToUpper();
+	if (Value.Len() == 1)
+	{
+		const TCHAR C = Value[0];
+		if ((C >= 'A' && C <= 'Z') || (C >= '0' && C <= '9'))
+		{
+			return (WORD)C;
+		}
+		if (C == ',') { return VK_OEM_COMMA; }
+		if (C == '.') { return VK_OEM_PERIOD; }
+		return Default;
+	}
+	static const struct { const TCHAR* Name; WORD Vk; } Named[] = {
+		{TEXT("ENTER"), VK_RETURN}, {TEXT("SPACE"), VK_SPACE}, {TEXT("COMMA"), VK_OEM_COMMA},
+		{TEXT("PERIOD"), VK_OEM_PERIOD}, {TEXT("UP"), VK_UP}, {TEXT("DOWN"), VK_DOWN},
+		{TEXT("LEFT"), VK_LEFT}, {TEXT("RIGHT"), VK_RIGHT}, {TEXT("HOME"), VK_HOME},
+		{TEXT("END"), VK_END}, {TEXT("DELETE"), VK_DELETE}, {TEXT("BACKSPACE"), VK_BACK},
+		{TEXT("ESCAPE"), VK_ESCAPE}, {TEXT("TAB"), VK_TAB}};
+	for (const auto& N : Named)
+	{
+		if (Value == N.Name)
+		{
+			return N.Vk;
+		}
+	}
+	if (Value[0] == 'F')
+	{
+		const int32 N = FCString::Atoi(*Value.Mid(1));
+		if (N >= 1 && N <= 12)
+		{
+			return (WORD)(VK_F1 + N - 1);
+		}
+	}
+	return Default;
+}
+
+void SendKey(WORD Vk, bool bDown)
+{
+	if (!Vk)
+	{
+		return;
+	}
+	INPUT Input = {};
+	Input.type = INPUT_KEYBOARD;
+	Input.ki.wVk = Vk;
+	Input.ki.dwFlags = bDown ? 0 : KEYEVENTF_KEYUP;
+	// Extended keys (arrows, Home/End/Delete) need the flag or BVE may read the numpad twins.
+	if (Vk == VK_UP || Vk == VK_DOWN || Vk == VK_LEFT || Vk == VK_RIGHT || Vk == VK_HOME ||
+		Vk == VK_END || Vk == VK_DELETE || Vk == VK_PRIOR || Vk == VK_NEXT)
+	{
+		Input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+	}
+	SendInput(1, &Input, sizeof(INPUT));
+}
+
+void TapKey(WORD Vk)
+{
+	SendKey(Vk, true);
+	PendingKeyUps.Add({Vk, FPlatformTime::Seconds() + 0.06});
+}
+
+void TickController(const FBveFeatureState& State)
+{
+	FControllerKeys& K = ControllerKeys;
+	if (!K.bParsed)
+	{
+		K.bParsed = true;
+		int32 On = 1, OneHandle = 1;
+		FParse::Value(FCommandLine::Get(), TEXT("-BlVrController="), On);
+		FParse::Value(FCommandLine::Get(), TEXT("-BlVrOneHandle="), OneHandle);
+		K.bEnabled = On != 0;
+		K.bOneHandle = OneHandle != 0;
+		K.PowerUp = ParseVk(TEXT("-BlVrKeyPowerUp="), K.PowerUp);
+		K.PowerDown = ParseVk(TEXT("-BlVrKeyPowerDown="), K.PowerDown);
+		K.BrakeUp = ParseVk(TEXT("-BlVrKeyBrakeUp="), K.bOneHandle ? (WORD)'Q' : (WORD)VK_OEM_PERIOD);
+		K.BrakeDown = ParseVk(TEXT("-BlVrKeyBrakeDown="), K.bOneHandle ? (WORD)'A' : (WORD)VK_OEM_COMMA);
+		K.Horn = ParseVk(TEXT("-BlVrKeyHorn="), K.Horn);
+		K.Ats = ParseVk(TEXT("-BlVrKeyAts="), K.Ats);
+		K.ReverserF = ParseVk(TEXT("-BlVrKeyReverserF="), K.ReverserF);
+		K.ReverserB = ParseVk(TEXT("-BlVrKeyReverserB="), K.ReverserB);
+		K.Reset1 = ParseVk(TEXT("-BlVrKeyReset1="), K.Reset1);
+		K.Reset2 = ParseVk(TEXT("-BlVrKeyReset2="), K.Reset2);
+		if (K.bEnabled)
+		{
+			UE_LOG(LogBveVr, Display, TEXT("vr: controller driving on (%s handle; -BlVrController=0 turns it off)"),
+				K.bOneHandle ? TEXT("one") : TEXT("two"));
+		}
+	}
+	// Release tapped keys whose time has come, whatever else happens.
+	const double Now = FPlatformTime::Seconds();
+	for (int32 I = PendingKeyUps.Num() - 1; I >= 0; --I)
+	{
+		if (Now >= PendingKeyUps[I].At)
+		{
+			SendKey(PendingKeyUps[I].Vk, false);
+			PendingKeyUps.RemoveAt(I);
+		}
+	}
+	if (!K.bEnabled || !State.World)
+	{
+		return;
+	}
+	APlayerController* PC = State.World->GetFirstPlayerController();
+	if (!PC)
+	{
+		return;
+	}
+	const float RightY = PC->GetInputAnalogKeyState(EKeys::MotionController_Right_Thumbstick_Y);
+	const float LeftY = PC->GetInputAnalogKeyState(EKeys::MotionController_Left_Thumbstick_Y);
+	const bool Buttons[8] = {
+		PC->IsInputKeyDown(EKeys::MotionController_Right_FaceButton1),   // A
+		PC->IsInputKeyDown(EKeys::MotionController_Right_FaceButton2),   // B
+		PC->IsInputKeyDown(EKeys::MotionController_Left_FaceButton1),    // X
+		PC->IsInputKeyDown(EKeys::MotionController_Left_FaceButton2),    // Y
+		PC->IsInputKeyDown(EKeys::MotionController_Left_Grip1),
+		PC->IsInputKeyDown(EKeys::MotionController_Right_Grip1),
+		PC->IsInputKeyDown(EKeys::MotionController_Right_Trigger) ||
+			PC->GetInputAnalogKeyState(EKeys::MotionController_Right_TriggerAxis) > 0.5f,
+		PC->IsInputKeyDown(EKeys::MotionController_Left_Trigger) ||
+			PC->GetInputAnalogKeyState(EKeys::MotionController_Left_TriggerAxis) > 0.5f};
+	if (!bControllerSeen &&
+		(FMath::Abs(RightY) > 0.1f || FMath::Abs(LeftY) > 0.1f || Buttons[0] || Buttons[1] || Buttons[2] ||
+			Buttons[3] || Buttons[4] || Buttons[5] || Buttons[6] || Buttons[7]))
+	{
+		bControllerSeen = true;
+		UE_LOG(LogBveVr, Display, TEXT("vr: controller input received"));
+	}
+	// Sticks: one notch at once past the dead zone, then repeats while held (faster fully over).
+	const float StickY[2] = {RightY, LeftY};
+	const WORD StickUp[2] = {K.PowerUp, K.BrakeDown};
+	const WORD StickDown[2] = {K.PowerDown, K.BrakeUp};
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		const float Y = StickY[Side];
+		if (FMath::Abs(Y) < 0.55f)
+		{
+			NextStickAt[Side] = 0.0;
+			continue;
+		}
+		if (Now >= NextStickAt[Side])
+		{
+			TapKey(Y > 0.f ? StickUp[Side] : StickDown[Side]);
+			NextStickAt[Side] = Now + (FMath::Abs(Y) > 0.9f ? 0.12 : 0.22);
+		}
+	}
+	// Buttons: taps on the press edge, except the triggers, which hold their key while held.
+	const WORD TapVk[4] = {K.ReverserF, K.ReverserB, K.Reset1, K.Reset2};
+	for (int32 I = 0; I < 4; ++I)
+	{
+		if (Buttons[I] && !bButtonWasDown[I])
+		{
+			TapKey(TapVk[I]);
+		}
+	}
+	if (Buttons[4] && !bButtonWasDown[4])
+	{
+		TogglePanel(TEXT("left grip"));
+	}
+	if (Buttons[5] && !bButtonWasDown[5])
+	{
+		Recenter(TEXT("right grip"));
+	}
+	if (Buttons[6] != bButtonWasDown[6])
+	{
+		SendKey(K.Horn, Buttons[6]);
+	}
+	if (Buttons[7] != bButtonWasDown[7])
+	{
+		SendKey(K.Ats, Buttons[7]);
+	}
+	for (int32 I = 0; I < 8; ++I)
+	{
+		bButtonWasDown[I] = Buttons[I];
 	}
 }
 }  // namespace
@@ -246,6 +533,16 @@ void BveVr::Tick(const FBveFeatureState& State)
 		return;
 	}
 	TickPanel(State);  // also while the HMD is not up yet: the board is ready when it comes up
+	// F11: cab panel shown/hidden (polled like F12; -BlVrPanelKey= changes or disables it).
+	if (PanelToggleVk > 0)
+	{
+		const bool bPanelKeyDown = (GetAsyncKeyState(PanelToggleVk) & 0x8000) != 0;
+		if (bPanelKeyDown && !bPanelKeyWasDown)
+		{
+			TogglePanel(TEXT("F11"));
+		}
+		bPanelKeyWasDown = bPanelKeyDown;
+	}
 	if (!UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayEnabled())
 	{
 		// The headset (Quest Link) may come up after the application. Ask again once a second;
@@ -266,6 +563,7 @@ void BveVr::Tick(const FBveFeatureState& State)
 		bHmdWasEnabled = true;
 		Recenter(TEXT("HMD came up"));
 	}
+	TickController(State);
 	// F12: recentre. Polled, because the keyboard focus is on the BVE window. (F12 is not used by
 	// BVE or by BveLightUE's own keys unless the user gave it to a developer key.)
 	const bool bDown = (GetAsyncKeyState(VK_F12) & 0x8000) != 0;
