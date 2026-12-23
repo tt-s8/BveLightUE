@@ -9,7 +9,9 @@
 // turned into BVE key presses with SendInput (the focus is on the BVE window).
 // Phase 2.2: the toggle cycles cab panel -> instrument HUD (speed, clock, next stop and its
 // times, distance to the stop, speed limit; Control::hud from the d3d9 side, drawn as text on a
-// canvas board) -> hidden; the triggers are the main driving controls (hold: notches repeat,
+// canvas board, head-locked on the camera component by default so it keeps a fixed place in
+// the view; -BlVrHudHeadLocked=0 puts it back on the eye point rig) -> hidden; the triggers
+// are the main driving controls (hold: notches repeat,
 // faster the deeper and longer they are held); DLSS super resolution scales both eyes (the
 // BveDLSS view extension takes a two-view family, one Streamline viewport per eye).
 //

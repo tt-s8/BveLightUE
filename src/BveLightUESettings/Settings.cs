@@ -368,8 +368,9 @@ namespace BveLightUESettings
                 .VrFloat("-BlVrPanelBacking", "暗い下地の濃さ", "0.3", 0, 0.9, 2, 0.05, "0 = 下地なし。白い文字が景色に埋もれるときに上げる").Applies(Category.AfterAppRestart)
                 .VrFloat("-BlVrPanelScale", "パネルの描画解像度 (ウィンドウ比)", "0", 0, 4, 2, 0.25, "0 = 自動 (幅 2560 px で描く)。1 = BVE ウィンドウと同じ大きさ。大きいほど文字は鮮明だが重くなる (最大 4 倍・4096 px)").Applies(Category.AfterAppRestart)
 
-                .Heading("計器 HUD", "速度・次の停車駅と時刻・停止位置・制限速度を文字で出す板です (板の切替キーで表示)。")
+                .Heading("計器 HUD", "速度・次の停車駅と時刻・停止位置・制限速度を文字で出す板です (板の切替キーで表示)。既定では頭の動きに追従して視界の固定位置に出ます。")
                 .VrBool("-BlVrHud", "計器 HUD を使う", "1", null).Applies(Category.AfterAppRestart)
+                .VrBool("-BlVrHudHeadLocked", "視界に固定する (頭に追従)", "1", "オフ: 運転台パネルと同じく眼点の前に固定され、頭を動かすと視界の中で位置が変わる").Applies(Category.AfterAppRestart)
                 .VrInt("-BlVrHudDist", "距離 (cm)", 65, 20, 300, null).Applies(Category.AfterAppRestart)
                 .VrInt("-BlVrHudWidth", "幅 (cm)", 62, 20, 300, null).Applies(Category.AfterAppRestart)
                 .VrInt("-BlVrHudDrop", "眼点より下げる量 (cm)", 16, -50, 100, null).Applies(Category.AfterAppRestart)

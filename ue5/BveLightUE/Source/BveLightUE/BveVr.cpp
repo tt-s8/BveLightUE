@@ -291,6 +291,12 @@ void TickPanel(const FBveFeatureState& State)
 // canvas render target with a Japanese system font file (the project has no font asset; the
 // engine's default would draw station names through a Chinese-style fallback). -BlVrHudDist=,
 // -BlVrHudWidth=, -BlVrHudDrop=, -BlVrHudTilt= (cm/degrees, as the panel's), -BlVrHud=0 (none).
+// The board is head-locked by default (-BlVrHudHeadLocked=0 for the old world-fixed board):
+// it hangs on the camera component, whose relative transform the engine writes the HMD pose
+// into (bLockToHmd), so the board keeps a fixed place in the view however the head moves, with
+// no lag or jitter of its own - the same pose that renders the view carries it. The distance,
+// width, drop and tilt then read from the head instead of from the eye point. The cab panel
+// board stays world-fixed on the eye point rig either way.
 // Sized for the headset, as the panel picture is (docs/VR.md): the board (62 cm wide 65 cm ahead
 // by default) spans about 51 degrees, some 1000-1400 px of a Quest 3S eye depending on Link's
 // render resolution, so 1600 px wide keeps the text at the eye's resolution with margin.
@@ -368,6 +374,8 @@ void SetupHud(FBveFeatureState& State)
 	FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudWidth="), Width);
 	FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudDrop="), Drop);
 	FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudTilt="), Tilt);
+	int32 HeadLocked = 1;
+	FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudHeadLocked="), HeadLocked);
 	Distance = FMath::Clamp(Distance, 20.f, 300.f);
 	Width = FMath::Clamp(Width, 20.f, 300.f);
 	HudTarget = UCanvasRenderTarget2D::CreateCanvasRenderTarget2D(State.World, UCanvasRenderTarget2D::StaticClass(), kHudTexW, kHudTexH);
@@ -395,14 +403,28 @@ void SetupHud(FBveFeatureState& State)
 	HudBoard->SetCanEverAffectNavigation(false);
 	HudBoard->SetCastShadow(false);
 	HudBoard->SetReceivesDecals(false);
-	HudBoard->SetupAttachment(State.Camera->GetRootComponent());
+	// Head-locked (the default): on the camera component, which carries the HMD pose, so the
+	// board sits at a fixed place in the view (ahead and below the gaze by Distance/Drop) and
+	// follows the head exactly - Setup has already moved the headlight off that component, and
+	// this board is added after that, so it stays. World-fixed (-BlVrHudHeadLocked=0): on the
+	// camera actor's root (the eye point rig), like the cab panel board.
+	USceneComponent* HudParent = State.Camera->GetRootComponent();
+	if (HeadLocked)
+	{
+		if (UCameraComponent* Cam = State.Camera->GetCameraComponent())
+		{
+			HudParent = Cam;
+		}
+	}
+	HudBoard->SetupAttachment(HudParent);
 	HudBoard->SetRelativeLocation(FVector(Distance, 0.f, -Drop));
 	HudBoard->SetRelativeRotation(FRotator(-Tilt, 0.f, 0.f));
 	HudBoard->SetRelativeScale3D(FVector(1.f, Width, Width * float(kHudTexH) / float(kHudTexW)));
 	HudBoard->SetVisibility(false);
 	HudBoard->RegisterComponent();
-	UE_LOG(LogBveVr, Display, TEXT("vr: instrument HUD board %.0f cm ahead, %.0f cm wide, drop %.0f cm, tilt %.0f deg"),
-		Distance, Width, Drop, Tilt);
+	UE_LOG(LogBveVr, Display, TEXT("vr: instrument HUD board %.0f cm ahead, %.0f cm wide, drop %.0f cm, tilt %.0f deg, %s"),
+		Distance, Width, Drop, Tilt,
+		HudParent == State.Camera->GetRootComponent() ? TEXT("world-fixed at the eye point") : TEXT("head-locked"));
 }
 
 FString HudClock(int32 Sec)
