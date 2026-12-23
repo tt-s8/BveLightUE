@@ -27,6 +27,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "Fonts/CompositeFont.h"  // FCompositeFont (the HUD text, from a system font file)
 #include "Styling/CoreStyle.h"  // FCoreStyle::GetDefaultFontStyle (the HUD fallback font)
 #include "Styling/SlateTypes.h"  // FSlateFontInfo (the HUD text, drawn from a system font file)
 #include "StaticMeshAttributes.h"
@@ -349,7 +350,14 @@ FSlateFontInfo HudFont(float Size)
 	}
 	if (!FontPath.IsEmpty())
 	{
-		return FSlateFontInfo(FontPath, int32(Size));
+		// Built once and kept: the composite font is what the deprecated path constructor made.
+		static TSharedPtr<const FCompositeFont> CompositeFont;
+		if (!CompositeFont)
+		{
+			CompositeFont = MakeShared<FCompositeFont>(FName(TEXT("Regular")), FontPath,
+				EFontHinting::Default, EFontLoadingPolicy::LazyLoad);
+		}
+		return FSlateFontInfo(CompositeFont, int32(Size));
 	}
 	return FCoreStyle::GetDefaultFontStyle(TEXT("Regular"), int32(Size));  // engine default
 }
@@ -727,7 +735,7 @@ void RegisterControllerKeys()
 		if (!EKeys::GetKeyDetails(Key))
 		{
 			const FKeyDetails::EKeyFlags Flags = K.bAxis
-				? static_cast<FKeyDetails::EKeyFlags>(FKeyDetails::Axis1D | FKeyDetails::FloatAxis | FKeyDetails::GamepadKey)
+				? static_cast<FKeyDetails::EKeyFlags>(FKeyDetails::Axis1D | FKeyDetails::GamepadKey)
 				: FKeyDetails::GamepadKey;
 			EKeys::AddKey(FKeyDetails(Key, FText::FromString(K.Name), Flags, TEXT("MotionController")));
 			++Registered;
@@ -909,7 +917,7 @@ void TickController(const FBveFeatureState& State)
 			UE_LOG(LogBveVr, Display, TEXT("vr: controller input not received yet (right trigger %.2f, left trigger %.2f, right stick Y %.2f, left stick Y %.2f, buttons 0x%02x, enhanced input %s, HMD %s connected=%s; is the headset worn, the controllers awake and Link connected?)"),
 				MergedTrigger[0], MergedTrigger[1], MergedRightY, MergedLeftY, ButtonMask,
 				ControllerInput.bReady ? TEXT("ready") : TEXT("not ready"),
-				*UHeadMountedDisplayFunctionLibrary::GetHMDDeviceName(),
+				*UHeadMountedDisplayFunctionLibrary::GetHMDDeviceName().ToString(),
 				UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayConnected() ? TEXT("yes") : TEXT("no"));
 		}
 	}
