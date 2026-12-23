@@ -45,7 +45,7 @@ public:
     HRESULT STDMETHODCALLTYPE GetCreationParameters(D3DDEVICE_CREATION_PARAMETERS* p) override { return real_->GetCreationParameters(p); }
     HRESULT STDMETHODCALLTYPE SetCursorProperties(UINT x, UINT y, IDirect3DSurface9* s) override { return real_->SetCursorProperties(x, y, s); }
     void STDMETHODCALLTYPE SetCursorPosition(int x, int y, DWORD f) override { real_->SetCursorPosition(x, y, f); }
-    BOOL STDMETHODCALLTYPE ShowCursor(BOOL b) override { return real_->ShowCursor(b); }
+    BOOL STDMETHODCALLTYPE ShowCursor(BOOL b) override;
     HRESULT STDMETHODCALLTYPE CreateAdditionalSwapChain(D3DPRESENT_PARAMETERS* pp, IDirect3DSwapChain9** sc) override { return real_->CreateAdditionalSwapChain(pp, sc); }
     HRESULT STDMETHODCALLTYPE GetSwapChain(UINT i, IDirect3DSwapChain9** sc) override { return real_->GetSwapChain(i, sc); }
     UINT STDMETHODCALLTYPE GetNumberOfSwapChains() override { return real_->GetNumberOfSwapChains(); }

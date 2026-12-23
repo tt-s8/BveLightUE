@@ -627,7 +627,32 @@ struct ProfScope {
 
 namespace bl { void settingsFrame(); }  // clrhost.cpp
 
+// VR display (docs/VR.md): BVE hides the mouse cursor on the driving screen. In VR the
+// monitor picture is the operator's side screen (menus, settings), so the cursor must stay
+// visible there: a hide request through Direct3D 9 is not forwarded, and Present undoes a
+// Win32 hide while the pointer is over BVE's window. Non-VR behaviour is unchanged.
+BOOL STDMETHODCALLTYPE DeviceProxy::ShowCursor(BOOL b) {
+    return real_->ShowCursor(config().vrMode ? TRUE : b);
+}
+
+namespace {
+void keepCursorVisible(HWND bveWindow) {
+    if (!bveWindow) return;
+    POINT pt{};
+    if (!GetCursorPos(&pt)) return;
+    HWND over = WindowFromPoint(pt);
+    if (!over || GetAncestor(over, GA_ROOT) != GetAncestor(bveWindow, GA_ROOT)) return;
+    CURSORINFO ci{sizeof(ci)};
+    if (GetCursorInfo(&ci) && !(ci.flags & CURSOR_SHOWING)) {
+        for (int i = 0; i < 16 && ::ShowCursor(TRUE) < 0; ++i) {
+        }
+        if (!GetCursor()) SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+    }
+}
+}  // namespace
+
 HRESULT STDMETHODCALLTYPE DeviceProxy::Present(const RECT* src, const RECT* dst, HWND wnd, const RGNDATA* dirty) {
+    if (config().vrMode) keepCursorVisible(hwnd_);
     double tPresentCall = nowSec();
     double workMs = (tPresentCall - lastPresentEnd_) * 1000.0;  // CPU time of the frame, excluding the Present wait
     rec_.tBegin = lastPresentEnd_;

@@ -821,6 +821,15 @@ void BveVr::Setup(FBveFeatureState& State)
 	}
 	SetupPanel(State);
 	SetupHud(State);
+	// The mirror window on the monitor is the operator's side screen: keep the mouse
+	// cursor visible over it (the game input mode hides it by default).
+	if (State.World)
+	{
+		if (APlayerController* PC = State.World->GetFirstPlayerController())
+		{
+			PC->bShowMouseCursor = true;
+		}
+	}
 	{
 		// DLSS super resolution in VR (docs/VR.md): BveSettings turns it on from -BlDlss= as usual
 		// and the BveDLSS view extension now scales both eyes; say so here so the log shows
@@ -843,6 +852,19 @@ void BveVr::Tick(const FBveFeatureState& State)
 	}
 	TickPanel(State);  // also while the HMD is not up yet: the board is ready when it comes up
 	TickHud(State);
+	// Keep the cursor visible over the mirror window even after it takes focus (the game
+	// input mode hides it on activation; Setup alone is not enough, and the player
+	// controller may not exist yet at Setup time).
+	if (State.World)
+	{
+		if (APlayerController* PC = State.World->GetFirstPlayerController())
+		{
+			if (!PC->bShowMouseCursor)
+			{
+				PC->bShowMouseCursor = true;
+			}
+		}
+	}
 	// F11: cycle cab panel -> instrument HUD -> hidden (polled like F12; -BlVrPanelKey= changes it).
 	if (PanelToggleVk > 0)
 	{
