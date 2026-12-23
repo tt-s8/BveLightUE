@@ -10,7 +10,8 @@
 #include "CanvasItem.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Canvas.h"
-#include "Engine/CanvasRenderTarget2D.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Kismet/KismetRenderingLibrary.h"  // BeginDrawCanvasToRenderTarget (the HUD text)
 #include "Engine/StaticMesh.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/Texture2D.h"
@@ -80,10 +81,19 @@ EVrBoard BoardMode = EVrBoard::Panel;
 bool bPanelKeyWasDown = false;
 int32 PanelToggleVk = 0x7A;      // F11; -BlVrPanelKey=<virtual-key code>, 0 = no key
 
+// Controller learn mode (docs/VR.md): F10 (or -BlVrLearn=1) enters it; the HUD board then
+// shows the state, a controller control is detected, and the next keyboard key pressed is
+// assigned to it and saved into [UE] Args. Defined here because TickHud shows the state;
+// the machinery is with the controller code below.
+bool bLearnMode = false;
+int32 LearnArmed = -1;          // EControl detected, waiting for a keyboard key (-1: none)
+FString LearnArmedLabel;
+FString LearnLast;              // the last assignment made, shown on the board
+
 UStaticMeshComponent* HudBoard = nullptr;
 UStaticMesh* BoardMesh = nullptr;          // the 1x1 quad both boards share (SetupPanel makes it)
 UMaterialInterface* BoardParent = nullptr; // M_Bve_Unlit_Translucent_2S
-UCanvasRenderTarget2D* HudTarget = nullptr;
+UTextureRenderTarget2D* HudTarget = nullptr;
 FString HudText;                 // what the HUD board shows now (rebuilt at 10 Hz in TickHud)
 double HudNextTextAt = 0.0;
 
@@ -113,11 +123,7 @@ void TogglePanel(const TCHAR* Why)
 	{
 		// Redraw at once (the text may be stale from before, and the first draw must not wait
 		// for the text to change), and say so in the log if there is no board to show.
-		HudNextTextAt = 0.0;
-		if (HudTarget)
-		{
-			HudTarget->UpdateResource();
-		}
+		HudNextTextAt = 0.0;  // TickHud redraws at once
 		if (!HudBoard)
 		{
 			UE_LOG(LogBveVr, Warning, TEXT("vr: instrument HUD asked for but its board was not made (see the setup lines above; -BlVrHud=0?)"));
@@ -400,7 +406,25 @@ void DrawHud(UCanvas* Canvas, int32 Width, int32 Height)
 	// No ground tile: the render target's ClearColor (set in SetupHud) is the dark ground.
 	// A full-board tile was drawn here before and the board came out ground-only on the
 	// real machine; with the tile gone there is nothing that can cover the text, whatever
-	// order the canvas batches flush in.
+	// order the canvas batches flush in. The test pattern at the foot of the board (a big
+	// white rectangle with big black letters, -BlVrHudTest=0 turns it off) is the
+	// diagnostic for exactly that failure: rectangle but no letters = the font does not
+	// reach the canvas; neither = the draw does not reach the board at all.
+	static int32 HudTest = -1;
+	if (HudTest < 0)
+	{
+		HudTest = 1;
+		FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudTest="), HudTest);
+	}
+	if (HudTest)
+	{
+		FCanvasTileItem TestTile(FVector2D(40.f, float(Height) - 220.f), FVector2D(760.f, 180.f),
+			FLinearColor(1.f, 1.f, 1.f, 1.f));
+		Canvas->DrawItem(TestTile);
+		FCanvasTextItem TestText(FVector2D(70.f, float(Height) - 195.f), FText::FromString(TEXT("HUD TEST")),
+			HudFont(110.f), FLinearColor(0.f, 0.f, 0.f, 1.f));
+		Canvas->DrawItem(TestText);
+	}
 	TArray<FString> Lines;
 	HudText.ParseIntoArrayLines(Lines);
 	float Y = 28.f;
@@ -442,6 +466,24 @@ void UBveVrHudCanvas::OnHudUpdate(UCanvas* Canvas, int32 Width, int32 Height)
 
 namespace
 {
+// Draw HudText into the HUD render target now (see SetupHud for why this path).
+void RedrawHud(UObject* WorldContext)
+{
+	if (!HudTarget || !WorldContext)
+	{
+		return;
+	}
+	UCanvas* Canvas = nullptr;
+	FVector2D Size;
+	FDrawToRenderTargetContext Context;
+	UKismetRenderingLibrary::BeginDrawCanvasToRenderTarget(WorldContext, HudTarget, Canvas, Size, Context);
+	if (Canvas)
+	{
+		DrawHud(Canvas, int32(Size.X), int32(Size.Y));
+	}
+	UKismetRenderingLibrary::EndDrawCanvasToRenderTarget(WorldContext, Context);
+}
+
 void SetupHud(FBveFeatureState& State)
 {
 	int32 HudOn = 1;
@@ -459,25 +501,19 @@ void SetupHud(FBveFeatureState& State)
 	FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudHeadLocked="), HeadLocked);
 	Distance = FMath::Clamp(Distance, 20.f, 300.f);
 	Width = FMath::Clamp(Width, 20.f, 300.f);
-	HudTarget = UCanvasRenderTarget2D::CreateCanvasRenderTarget2D(State.World, UCanvasRenderTarget2D::StaticClass(), kHudTexW, kHudTexH);
-	if (!HudTarget)
-	{
-		return;
-	}
-	// Opaque ground from the start: a canvas render target's alpha channel is not written the
-	// way the panel picture's is, so with the translucent board material the whole HUD could
-	// come out invisible (opacity = texture alpha = 0). The HUD board therefore uses the
-	// opaque unlit material below and the ground is drawn fully opaque.
-	HudTarget->ClearColor = FLinearColor(0.02f, 0.03f, 0.05f, 1.f);
+	// A plain render target drawn through BeginDrawCanvasToRenderTarget (RedrawHud below),
+	// not a UCanvasRenderTarget2D: on the real machine the board showed the clear colour
+	// and no text while the delegate reported draws and the font measured fine, i.e. the
+	// canvas render target's update path never reached the texture the material samples.
+	// Begin/EndDrawCanvasToRenderTarget is the direct path (the same one the engine's own
+	// canvas-to-texture examples use) and leaves nothing between the draw and the board.
+	HudTarget = NewObject<UTextureRenderTarget2D>(State.Owner);
+	HudTarget->RenderTargetFormat = RTF_RGBA8;
+	HudTarget->ClearColor = FLinearColor(0.02f, 0.03f, 0.05f, 1.f);  // the opaque dark ground
+	HudTarget->bAutoGenerateMips = false;
+	HudTarget->InitAutoFormat(kHudTexW, kHudTexH);
+	HudTarget->UpdateResourceImmediate(true);
 	HudText = TEXT("-- km/h\n速度・位置を取得できません\n(ATSプラグインなし?)");  // shown until TickHud has numbers
-	static UBveVrHudCanvas* HudCanvas = nullptr;
-	if (!HudCanvas)
-	{
-		HudCanvas = NewObject<UBveVrHudCanvas>();
-		HudCanvas->AddToRoot();
-	}
-	HudTarget->OnCanvasRenderTargetUpdate.AddDynamic(HudCanvas, &UBveVrHudCanvas::OnHudUpdate);
-	HudTarget->UpdateResource();
 	UMaterialInterface* HudParentMaterial = LoadObject<UMaterialInterface>(nullptr,
 		TEXT("/Game/BVE/Materials/M_Bve_Unlit_Opaque_2S.M_Bve_Unlit_Opaque_2S"));
 	if (!HudParentMaterial)
@@ -518,6 +554,7 @@ void SetupHud(FBveFeatureState& State)
 	UE_LOG(LogBveVr, Display, TEXT("vr: instrument HUD board %.0f cm ahead, %.0f cm wide, drop %.0f cm, tilt %.0f deg, %s"),
 		Distance, Width, Drop, Tilt,
 		HudParent == State.Camera->GetRootComponent() ? TEXT("world-fixed at the eye point") : TEXT("head-locked"));
+	RedrawHud(State.World);  // the first picture (the test pattern included) is there from the start
 }
 
 FString HudClock(int32 Sec)
@@ -554,7 +591,20 @@ void TickHud(const FBveFeatureState& State)
 		}
 	}
 	FString Text;
-	if (!bHave || !(Hud.flags & blf::HUD_SPEED))
+	if (bLearnMode)
+	{
+		// Learn mode owns the board while it runs (the machinery is below, with the
+		// controller code): what to do next, and the last assignment made.
+		Text = TEXT("学習モード (F10で終了)");
+		Text += LearnArmed >= 0
+			? FString::Printf(TEXT("\n検出: %s\n割り当てるキーボードのキーを押してください"), *LearnArmedLabel)
+			: FString(TEXT("\nコントローラーのボタンを押してください"));
+		if (!LearnLast.IsEmpty())
+		{
+			Text += FString::Printf(TEXT("\n保存: %s"), *LearnLast);
+		}
+	}
+	else if (!bHave || !(Hud.flags & blf::HUD_SPEED))
 	{
 		Text = TEXT("-- km/h\n速度・位置を取得できません\n(ATSプラグインなし?)");
 	}
@@ -605,7 +655,7 @@ void TickHud(const FBveFeatureState& State)
 	{
 		HudText = Text;
 		NextForcedRedrawAt = Now + 0.5;
-		HudTarget->UpdateResource();  // redraws through OnCanvasRenderTargetUpdate
+		RedrawHud(State.World);
 	}
 }
 
@@ -788,6 +838,202 @@ void TapKey(WORD Vk)
 	PendingKeyUps.Add({Vk, FPlatformTime::Seconds() + 0.06});
 }
 
+// ---- controller learn mode (docs/VR.md) ----
+// F10 (or -BlVrLearn=1 at the start, the settings window's VR tab) enters learn mode: the
+// HUD board shows the state, the first controller control pressed is detected, and the
+// next keyboard key pressed becomes that control's assignment, saved at once into the
+// [UE] Args of the settings file (the -BlVrKey<Control>= token, so the settings window's
+// 19 rows show it too) and in force immediately. F10 again leaves learn mode. While it
+// runs the controllers send no keys to BVE; the keyboard keys pressed for learning do
+// reach BVE (it has the focus), so learn at a standstill. F10/F11/F12 are not assignable
+// (learn / board cycle / recentre). The settings file's path comes from the d3d9 side
+// (-BlVrIniPath=, uelink.cpp: the file it actually reads); without it, the user's copy
+// under %LOCALAPPDATA% is tried. Saving Args does not restart this application: the
+// -BlVrKey... and -BlVrLearn tokens are live settings (BveSettings.cpp), and TickController
+// re-reads the assignments when the command line changes.
+const TCHAR* const ControlTokens[CtlCount] = {
+	TEXT("-BlVrKeyRightTrigger"), TEXT("-BlVrKeyLeftTrigger"),
+	TEXT("-BlVrKeyRightGrip"), TEXT("-BlVrKeyLeftGrip"),
+	TEXT("-BlVrKeyRightStickUp"), TEXT("-BlVrKeyRightStickDown"),
+	TEXT("-BlVrKeyRightStickLeft"), TEXT("-BlVrKeyRightStickRight"),
+	TEXT("-BlVrKeyLeftStickUp"), TEXT("-BlVrKeyLeftStickDown"),
+	TEXT("-BlVrKeyLeftStickLeft"), TEXT("-BlVrKeyLeftStickRight"),
+	TEXT("-BlVrKeyRightStickClick"), TEXT("-BlVrKeyLeftStickClick"),
+	TEXT("-BlVrKeyButtonA"), TEXT("-BlVrKeyButtonB"),
+	TEXT("-BlVrKeyButtonX"), TEXT("-BlVrKeyButtonY"), TEXT("-BlVrKeyMenu")};
+const TCHAR* const ControlLabels[CtlCount] = {
+	TEXT("右トリガー"), TEXT("左トリガー"), TEXT("右グリップ"), TEXT("左グリップ"),
+	TEXT("右スティック上"), TEXT("右スティック下"), TEXT("右スティック左"), TEXT("右スティック右"),
+	TEXT("左スティック上"), TEXT("左スティック下"), TEXT("左スティック左"), TEXT("左スティック右"),
+	TEXT("右スティック押し込み"), TEXT("左スティック押し込み"),
+	TEXT("A"), TEXT("B"), TEXT("X"), TEXT("Y"), TEXT("メニュー")};
+bool bLearnKeyWasDown = false;        // F10
+bool bLearnControlWasActive[CtlCount] = {};
+bool bLearnVkWasDown[256] = {};
+
+FString LearnIniPath()
+{
+	FString Path;
+	if (FParse::Value(FCommandLine::Get(), TEXT("-BlVrIniPath="), Path) && !Path.IsEmpty())
+	{
+		Path.RemoveFromStart(TEXT("\""));
+		Path.RemoveFromEnd(TEXT("\""));
+		return Path;
+	}
+	const FString Local = FPlatformMisc::GetEnvironmentVariable(TEXT("LOCALAPPDATA"));
+	return Local.IsEmpty() ? FString() : Local + TEXT("\\BveLightUE\\bvelightue.ini");
+}
+
+// Set (or, with an empty Value, take out) one token of [UE] Args in the settings file,
+// through the Windows profile functions as the settings window does (Ini.cs): every other
+// line and token stays exactly as it is.
+bool SaveArgsToken(const TCHAR* Token, const FString& Value)
+{
+	const FString Path = LearnIniPath();
+	if (Path.IsEmpty())
+	{
+		UE_LOG(LogBveVr, Warning, TEXT("vr: learn: no settings file path (-BlVrIniPath= not given) - not saved"));
+		return false;
+	}
+	TArray<TCHAR> Buf;
+	Buf.SetNumZeroed(8192);
+	GetPrivateProfileStringW(TEXT("UE"), TEXT("Args"), TEXT(""), Buf.GetData(), Buf.Num(), *Path);
+	TArray<FString> Tokens;
+	{
+		const FString Line(Buf.GetData());
+		FString Cur;
+		bool bQuote = false;
+		for (TCHAR Ch : Line)
+		{
+			if (Ch == TEXT('"')) { bQuote = !bQuote; Cur.AppendChar(Ch); }
+			else if (!bQuote && FChar::IsWhitespace(Ch))
+			{
+				if (!Cur.IsEmpty()) { Tokens.Add(Cur); Cur.Reset(); }
+			}
+			else { Cur.AppendChar(Ch); }
+		}
+		if (!Cur.IsEmpty()) { Tokens.Add(Cur); }
+	}
+	bool bDone = false;
+	for (int32 I = Tokens.Num() - 1; I >= 0; --I)
+	{
+		FString Name = Tokens[I];
+		int32 Eq = INDEX_NONE;
+		if (Name.FindChar(TEXT('='), Eq)) { Name = Name.Left(Eq); }
+		if (!Name.Equals(Token, ESearchCase::IgnoreCase)) { continue; }
+		if (Value.IsEmpty() || bDone) { Tokens.RemoveAt(I); }
+		else { Tokens[I] = FString(Token) + TEXT("=") + Value; bDone = true; }
+	}
+	if (!Value.IsEmpty() && !bDone)
+	{
+		Tokens.Add(FString(Token) + TEXT("=") + Value);
+	}
+	const FString Joined = FString::Join(Tokens, TEXT(" "));
+	if (!WritePrivateProfileStringW(TEXT("UE"), TEXT("Args"), *Joined, *Path))
+	{
+		UE_LOG(LogBveVr, Warning, TEXT("vr: learn: writing %s failed (error %lu)"), *Path, GetLastError());
+		return false;
+	}
+	return true;
+}
+
+// The keyboard keys learn mode takes, with the name saved for each (ParseVk's names).
+struct FLearnVk { WORD Vk; const TCHAR* Name; };
+const FLearnVk LearnVks[] = {
+	{VK_RETURN, TEXT("Enter")}, {VK_SPACE, TEXT("Space")},
+	{VK_OEM_COMMA, TEXT("Comma")}, {VK_OEM_PERIOD, TEXT("Period")},
+	{VK_UP, TEXT("Up")}, {VK_DOWN, TEXT("Down")}, {VK_LEFT, TEXT("Left")}, {VK_RIGHT, TEXT("Right")},
+	{VK_HOME, TEXT("Home")}, {VK_END, TEXT("End")}, {VK_DELETE, TEXT("Delete")},
+	{VK_BACK, TEXT("Backspace")}, {VK_ESCAPE, TEXT("Escape")}, {VK_TAB, TEXT("Tab")},
+	{VK_F1, TEXT("F1")}, {VK_F2, TEXT("F2")}, {VK_F3, TEXT("F3")}, {VK_F4, TEXT("F4")},
+	{VK_F5, TEXT("F5")}, {VK_F6, TEXT("F6")}, {VK_F7, TEXT("F7")}, {VK_F8, TEXT("F8")},
+	{VK_F9, TEXT("F9")}};
+
+void LearnBaselineKeys()
+{
+	for (int32 Vk = 0; Vk < 256; ++Vk)
+	{
+		bLearnVkWasDown[Vk] = (GetAsyncKeyState(Vk) & 0x8000) != 0;
+	}
+}
+
+void SetLearnMode(bool bOn, const TCHAR* Why)
+{
+	if (bLearnMode == bOn)
+	{
+		return;
+	}
+	bLearnMode = bOn;
+	LearnArmed = -1;
+	LearnArmedLabel.Reset();
+	if (bOn)
+	{
+		BoardMode = EVrBoard::Hud;  // the state shows on the HUD board
+		ApplyPanelVisibility();
+		LearnBaselineKeys();  // a key already held is not the assignment
+	}
+	else
+	{
+		SaveArgsToken(TEXT("-BlVrLearn"), FString());  // a one-shot start flag
+	}
+	HudNextTextAt = 0.0;
+	UE_LOG(LogBveVr, Display, TEXT("vr: learn mode %s (%s)"), bOn ? TEXT("on") : TEXT("off"), Why);
+}
+
+// One frame of learn mode: Active[CtlCount] is every control's state now.
+void TickLearn(const bool* Active)
+{
+	// Detect: a control newly active becomes the one waiting for a keyboard key. It stays
+	// armed after it is released, so the button can be let go before reaching for the key.
+	for (int32 I = 0; I < CtlCount; ++I)
+	{
+		if (Active[I] && !bLearnControlWasActive[I] && LearnArmed != I)
+		{
+			LearnArmed = I;
+			LearnArmedLabel = ControlLabels[I];
+			HudNextTextAt = 0.0;
+			UE_LOG(LogBveVr, Display, TEXT("vr: learn: detected %s - press the keyboard key to assign"), ControlLabels[I]);
+		}
+		bLearnControlWasActive[I] = Active[I];
+	}
+	if (LearnArmed < 0)
+	{
+		LearnBaselineKeys();
+		return;
+	}
+	// The next keyboard key pressed is the assignment.
+	auto Assign = [&](WORD Vk, const FString& Name) {
+		ControllerKeys.Bind[LearnArmed] = FBinding::Key(Vk);
+		const bool bSaved = SaveArgsToken(ControlTokens[LearnArmed], Name);
+		LearnLast = FString::Printf(TEXT("%s -> %s%s"), ControlLabels[LearnArmed], *Name,
+			bSaved ? TEXT("") : TEXT(" (保存失敗)"));
+		UE_LOG(LogBveVr, Display, TEXT("vr: learn: %s assigned to %s (%s=%s, saved=%s)"),
+			ControlLabels[LearnArmed], *Name, ControlTokens[LearnArmed], *Name, bSaved ? TEXT("yes") : TEXT("no"));
+		LearnArmed = -1;
+		LearnArmedLabel.Reset();
+		HudNextTextAt = 0.0;
+		LearnBaselineKeys();
+	};
+	for (TCHAR C = TEXT('A'); C <= TEXT('Z'); ++C)
+	{
+		const bool bDown = (GetAsyncKeyState(C) & 0x8000) != 0;
+		if (bDown && !bLearnVkWasDown[C]) { Assign((WORD)C, FString(1, &C)); return; }
+		bLearnVkWasDown[C] = bDown;
+	}
+	for (TCHAR C = TEXT('0'); C <= TEXT('9'); ++C)
+	{
+		const bool bDown = (GetAsyncKeyState(C) & 0x8000) != 0;
+		if (bDown && !bLearnVkWasDown[C]) { Assign((WORD)C, FString(1, &C)); return; }
+		bLearnVkWasDown[C] = bDown;
+	}
+	for (const FLearnVk& K : LearnVks)
+	{
+		const bool bDown = (GetAsyncKeyState(K.Vk) & 0x8000) != 0;
+		if (bDown && !bLearnVkWasDown[K.Vk]) { Assign(K.Vk, K.Name); return; }
+		bLearnVkWasDown[K.Vk] = bDown;
+	}
+}
+
 
 // Code-built Enhanced Input for the controllers (see the comment above): one action per
 // control, mapped from the OculusTouch_* keys, added to the local player's subsystem
@@ -913,6 +1159,24 @@ void SetupControllerInput(APlayerController* PC)
 void TickController(const FBveFeatureState& State)
 {
 	FControllerKeys& K = ControllerKeys;
+	// The assignments are live settings: when the command line is replaced (a settings
+	// change handed over while BVE runs, BveSettings.cpp - including learn mode's own
+	// saves), read them again. Checked twice a second.
+	{
+		static FString LastCommandLine;
+		static double NextArgsCheckAt = 0.0;
+		const double CheckNow = FPlatformTime::Seconds();
+		if (CheckNow >= NextArgsCheckAt)
+		{
+			NextArgsCheckAt = CheckNow + 0.5;
+			const FString Line = FCommandLine::Get();
+			if (K.bParsed && Line != LastCommandLine)
+			{
+				K.bParsed = false;
+			}
+			LastCommandLine = Line;
+		}
+	}
 	if (!K.bParsed)
 	{
 		K.bParsed = true;
@@ -975,6 +1239,17 @@ void TickController(const FBveFeatureState& State)
 			UE_LOG(LogBveVr, Display, TEXT("vr: controller driving on (%s handle; -BlVrController=0 turns it off)"),
 				K.bOneHandle ? TEXT("one") : TEXT("two"));
 		}
+		// -BlVrLearn=1 (the settings window) enters learn mode; only the change of the
+		// token acts, so F10 can leave it again while the token is still there (leaving
+		// takes the token out of the settings file).
+		static int32 LearnTokenSeen = 0;
+		int32 LearnToken = 0;
+		FParse::Value(FCommandLine::Get(), TEXT("-BlVrLearn="), LearnToken);
+		if (LearnToken != LearnTokenSeen)
+		{
+			LearnTokenSeen = LearnToken;
+			SetLearnMode(LearnToken != 0, TEXT("-BlVrLearn"));
+		}
 	}
 	// Release tapped keys whose time has come, whatever else happens.
 	const double Now = FPlatformTime::Seconds();
@@ -986,7 +1261,16 @@ void TickController(const FBveFeatureState& State)
 			PendingKeyUps.RemoveAt(I);
 		}
 	}
-	if (!K.bEnabled || !State.World)
+	// F10: learn mode on/off (polled like F11/F12).
+	{
+		const bool bDown = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
+		if (bDown && !bLearnKeyWasDown)
+		{
+			SetLearnMode(!bLearnMode, TEXT("F10"));
+		}
+		bLearnKeyWasDown = bDown;
+	}
+	if ((!K.bEnabled && !bLearnMode) || !State.World)
 	{
 		return;
 	}
@@ -1107,6 +1391,44 @@ void TickController(const FBveFeatureState& State)
 				*UHeadMountedDisplayFunctionLibrary::GetHMDDeviceName().ToString(),
 				UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayConnected() ? TEXT("yes") : TEXT("no"));
 		}
+	}
+	if (bLearnMode)
+	{
+		// Every control's state, in EControl order, for detection. Nothing is sent to BVE
+		// while learning; the driving states are kept in step so leaving learn mode with
+		// a control held does not fire it.
+		bool Active[CtlCount] = {};
+		Active[CtlRightTrigger] = TriggerAxis[0] >= 0.25f;
+		Active[CtlLeftTrigger] = TriggerAxis[1] >= 0.25f;
+		Active[CtlRightGrip] = Buttons[5];
+		Active[CtlLeftGrip] = Buttons[4];
+		Active[CtlRightStickUp] = RightY >= 0.55f;
+		Active[CtlRightStickDown] = RightY <= -0.55f;
+		Active[CtlRightStickLeft] = RightX <= -0.55f;
+		Active[CtlRightStickRight] = RightX >= 0.55f;
+		Active[CtlLeftStickUp] = LeftY >= 0.55f;
+		Active[CtlLeftStickDown] = LeftY <= -0.55f;
+		Active[CtlLeftStickLeft] = LeftX <= -0.55f;
+		Active[CtlLeftStickRight] = LeftX >= 0.55f;
+		Active[CtlRightStickClick] = Buttons[6];
+		Active[CtlLeftStickClick] = Buttons[7];
+		Active[CtlButtonA] = Buttons[0];
+		Active[CtlButtonB] = Buttons[1];
+		Active[CtlButtonX] = Buttons[2];
+		Active[CtlButtonY] = Buttons[3];
+		Active[CtlMenu] = Buttons[8];
+		TickLearn(Active);
+		for (int32 I = 0; I < ButtonCount; ++I)
+		{
+			bButtonWasDown[I] = Buttons[I];
+		}
+		for (int32 I = 0; I < AnalogCount; ++I)
+		{
+			bAnalogWasOver[I] = true;  // re-armed by the release path when it goes under
+			NextAnalogAt[I] = Now + RepeatStart;
+			AnalogHeldSince[I] = 0.0;
+		}
+		return;
 	}
 	// The repeat interval while a control is held: starts at RepeatStart, reaches RepeatMin after
 	// RepeatAccel seconds held, and is scaled by how far the control is over (Depth 0..1 past the

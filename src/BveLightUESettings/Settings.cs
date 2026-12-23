@@ -353,7 +353,7 @@ namespace BveLightUESettings
                 .VrFloat("-BlVrRepeatMin", "長押しリピートの最速間隔 (秒)", "0.045", 0.02, 1, 3, 0.005, "深く長く押したときの間隔 (0.045 = 毎秒 20 ノッチ超)").Applies(Category.AfterAppRestart)
                 .VrFloat("-BlVrRepeatAccel", "最速になるまでの長押し時間 (秒)", "0.9", 0.1, 5, 2, 0.1, null).Applies(Category.AfterAppRestart)
 
-                .Heading("コントローラーのキー割り当て", "左がコントローラーのボタン、右がそのボタンで BVE に送るキーボードキーです。ボタンごとに独立していて、同じキーを複数のボタンに割り当てるかどうかもここで決められます。右の欄は一覧から選ぶほか、直接入力もできます。BoardCycle = 板の切替、Recenter = リセンター、None = なし。トリガーとスティックは長押し・倒し続けで連続投入、A / B は押し続けている間キーを押し続けます。")
+                .Heading("コントローラーのキー割り当て", "左がコントローラーのボタン、右がそのボタンで BVE に送るキーボードキーです。ボタンごとに独立していて、同じキーを複数のボタンに割り当てるかどうかもここで決められます。右の欄は一覧から選ぶほか、直接入力もできます。BoardCycle = 板の切替、Recenter = リセンター、None = なし。トリガーとスティックは長押し・倒し続けで連続投入、A / B は押し続けている間キーを押し続けます。VR 表示中に F10 を押すと学習モードに入り、コントローラーのボタンを押してからキーボードのキーを押すと、その割り当てがここに保存されます (もう一度 F10 で終了)。")
                 .VrChoice("-BlVrKeyRightTrigger", "右トリガー", "Z", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
                 .VrChoice("-BlVrKeyLeftTrigger", "左トリガー", "Q", "ツーハンドル車両の既定は . (Period)", VrBindingChoices()).Applies(Category.AfterAppRestart)
                 .VrChoice("-BlVrKeyRightGrip", "右グリップ", "Recenter", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
@@ -373,6 +373,7 @@ namespace BveLightUESettings
                 .VrChoice("-BlVrKeyButtonX", "X", "Up", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
                 .VrChoice("-BlVrKeyButtonY", "Y", "Down", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
                 .VrChoice("-BlVrKeyMenu", "メニュー", "None", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrBool("-BlVrLearn", "学習モードで起動", "0", "オンで保存すると学習モードに入る (VR 表示中)。コントローラーのボタンを押してからキーボードのキーを押すと割り当てが保存される。F10 でも入 / 切できる。学習中はコントローラーから BVE へキーは送られないが、学習で押したキーボードのキーは BVE にも届くので停車中に行うこと")
 
                 .Heading("運転台パネルの板", "眼点の前に置く運転台パネルの板です。絵はヘッドセットの解像度で描かれるので、BVE ウィンドウの大きさには依りません。")
                 .VrBool("-BlVrPanel", "運転台パネルの板を使う", "1", "オフでも計器 HUD の板は出る").Applies(Category.AfterAppRestart)

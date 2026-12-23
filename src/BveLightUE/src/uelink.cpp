@@ -676,9 +676,14 @@ bool UeLink::launch() {
         logArg = L" -abslog=\"" + ueLog + L"\"";
         log("ue: VR mode: the application's log goes to %s", narrow(ueLog).c_str());
     }
-    std::vector<wchar_t> args(cfg.ueArgs.size() + exe.size() + logArg.size() + 320);
-    swprintf(args.data(), args.size(), L"\"%s\" -BveLink=%lu -windowed -ResX=%u -ResY=%u -nosound -nosplash -unattended%s%s%s %s", exe.c_str(),
-             GetCurrentProcessId(), ctrl_->width, ctrl_->height, saveArg, adapterArg, logArg.c_str(), cfg.ueArgs.c_str());
+    // VR controller learn mode (docs/VR.md) saves its assignments into [UE] Args of the
+    // settings file this DLL actually reads, so the application is told which file that is.
+    std::wstring iniArg;
+    if (cfg.vrMode && !settingsFile().empty())
+        iniArg = L" -BlVrIniPath=\"" + settingsFile() + L"\"";
+    std::vector<wchar_t> args(cfg.ueArgs.size() + exe.size() + logArg.size() + iniArg.size() + 320);
+    swprintf(args.data(), args.size(), L"\"%s\" -BveLink=%lu -windowed -ResX=%u -ResY=%u -nosound -nosplash -unattended%s%s%s%s %s", exe.c_str(),
+             GetCurrentProcessId(), ctrl_->width, ctrl_->height, saveArg, adapterArg, logArg.c_str(), iniArg.c_str(), cfg.ueArgs.c_str());
     // The job object ends the application (and the processes it starts) when BVE goes away, however
     // that happens. A new one for every start: a job that was ended (a hung application) takes no
     // new process (error 5, seen 2026-12-04), and the one before has nothing left in it by now (appGone).

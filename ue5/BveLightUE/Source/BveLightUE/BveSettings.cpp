@@ -107,7 +107,8 @@ namespace BveSettingsDetail
 		LiveWeather = 2,
 		LivePost = 4,
 		LiveVolumetric = 8,
-		LiveValue = 16    // a value read every frame (LiveDefaults holds what it is without its argument)
+		LiveValue = 16,   // a value read every frame (LiveDefaults holds what it is without its argument)
+		LiveVr = 32       // VR controller assignments / learn mode: BveVr re-reads them (learn mode saves them itself)
 	};
 
 	// the values read every frame (LiveValue); CheckSettings' Now[] goes entry by entry with them
@@ -131,6 +132,10 @@ namespace BveSettingsDetail
 		if (K.StartsWith(TEXT("-blvol")))
 		{
 			return LiveVolumetric;
+		}
+		if (K.StartsWith(TEXT("-blvrkey")) || K == TEXT("-blvrlearn="))
+		{
+			return LiveVr;
 		}
 		for (const TCHAR* Key : ValueKeys)
 		{
