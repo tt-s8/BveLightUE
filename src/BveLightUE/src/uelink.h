@@ -68,6 +68,11 @@ public:
     // signals panelFence() on its queue and announces the picture with announcePanel().
     bool panelWanted() const { return panelWanted_; }
     ID3D12Resource* panelImage(uint32_t i) const { return panelImages_[i]; }
+    // The panel pictures' size and its ratio to the BVE window's (docs/VR.md, -BlVrPanelScale=):
+    // the renderer draws the panel apart scaled by panelScale() into panelWidth() x panelHeight().
+    uint32_t panelWidth() const { return panelWidth_; }
+    uint32_t panelHeight() const { return panelHeight_; }
+    float panelScale() const { return panelScale_; }
     ID3D12Fence* panelFence() const { return panelFence_; }
     // The next panel fence value (the renderer signals it after the panel's commands).
     uint64_t nextPanelFenceValue() { return ++panelFenceValue_; }
@@ -344,6 +349,8 @@ private:
     HANDLE panelFenceHandle_ = nullptr;
     uint64_t panelFenceValue_ = 0;  // the last value signalled (the renderer's queue)
     bool panelWanted_ = false;      // what the shared textures were made with: VR mode then
+    uint32_t panelWidth_ = 0, panelHeight_ = 0;  // the panel textures' size (createImages)
+    float panelScale_ = 1;          // that size against the BVE window's (the renderer's scale)
     uint32_t generation_ = 0;
 
     HANDLE process_ = nullptr, job_ = nullptr;

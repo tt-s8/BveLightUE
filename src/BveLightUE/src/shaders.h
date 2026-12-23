@@ -138,8 +138,11 @@ VSOut VSMain(VSIn i) {
         wpos = wp.xyz;
     }
     // Direct3D 9 puts pixel centres on integer coordinates; shift by half a pixel to match. (The glass's view of
-    // the panel counts this shift: glassparts.h, kGlassDrawShift - change both together.)
-    o.pos.xy += float2(1.0 / gViewport.z, -1.0 / gViewport.w) * o.pos.w;
+    // the panel counts this shift: glassparts.h, kGlassDrawShift - change both together.) gZRange.z is the
+    // target's scale against the viewport (the cab panel apart drawn larger than the window for the headset,
+    // docs/VR.md; 0 = 1): half a pixel of the target, not of the window.
+    float pixelScale = gZRange.z > 0 ? gZRange.z : 1.0;
+    o.pos.xy += float2(1.0 / (gViewport.z * pixelScale), -1.0 / (gViewport.w * pixelScale)) * o.pos.w;
 
     float4 vcolor = (gDrawFlags & DF_HAS_COLOR) ? i.color : float4(1, 1, 1, 1);
     float4 diffuse = vcolor;

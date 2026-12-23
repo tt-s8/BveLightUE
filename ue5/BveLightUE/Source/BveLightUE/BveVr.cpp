@@ -247,7 +247,8 @@ void TickPanel(const FBveFeatureState& State)
 	}
 	if (Size != PanelTextureSize)
 	{
-		// The panel picture's size (BVE's window) or a new generation: a texture of that size, and
+		// The panel picture's size (the headset's resolution, blformat.h panelWidth) or a new
+		// generation: a texture of that size, and
 		// the board's height from its shape. Textures are rooted and kept (a size changes rarely):
 		// a copy into the old one may still be in flight on the render thread.
 		UTexture2D* New = UTexture2D::CreateTransient(Size.X, Size.Y, PF_B8G8R8A8);
@@ -290,7 +291,10 @@ void TickPanel(const FBveFeatureState& State)
 // canvas render target with a Japanese system font file (the project has no font asset; the
 // engine's default would draw station names through a Chinese-style fallback). -BlVrHudDist=,
 // -BlVrHudWidth=, -BlVrHudDrop=, -BlVrHudTilt= (cm/degrees, as the panel's), -BlVrHud=0 (none).
-constexpr int32 kHudTexW = 1024, kHudTexH = 640;
+// Sized for the headset, as the panel picture is (docs/VR.md): the board (62 cm wide 65 cm ahead
+// by default) spans about 51 degrees, some 1000-1400 px of a Quest 3S eye depending on Link's
+// render resolution, so 1600 px wide keeps the text at the eye's resolution with margin.
+constexpr int32 kHudTexW = 1600, kHudTexH = 1000;
 
 FSlateFontInfo HudFont(float Size)
 {

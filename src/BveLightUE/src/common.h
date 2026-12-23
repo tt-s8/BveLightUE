@@ -69,6 +69,10 @@ struct Config {
     std::wstring ueArgs;            // [UE] Args and the [UE] keys mapped to -Bl... arguments: the application's settings
     bool vrMode = false;            // [UE] Args carries -BveVR (the VR fork, docs/VR.md): frame generation off,
                                     // and the cab panel is shared with the application for the headset
+    float vrPanelScale = 0;         // [UE] Args -BlVrPanelScale=: the cab panel picture's size against the
+                                    // BVE window's (docs/VR.md). 0 = automatic (2560 px wide, so the board
+                                    // in the headset is not limited by a small window), 1 = the window's
+                                    // own size; read by the BVE side, which draws the panel apart
     bool ueAutoLamps = true;        // [UE] AutoLamps: lamps found by their looks become lights
     int ueMaxLights = 384;          // [UE] MaxLights
     double ueLightRange = 450;      // [UE] LightRange, metres ahead of the camera

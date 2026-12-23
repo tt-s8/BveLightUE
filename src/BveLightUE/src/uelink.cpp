@@ -382,6 +382,29 @@ void UeLink::refuseVersion(uint32_t appVersion, bool beforeStart) {
         built, ownLinkVersion(), beforeStart ? " (the application was not started)" : "");
 }
 
+namespace {
+
+// The cab panel picture's size for a BVE window of width x height (docs/VR.md): drawn at the
+// headset's resolution, not the window's, so a small window does not make the board coarse. The
+// board (100 cm wide 70 cm ahead by default) spans about 71 degrees; a Quest 3S eye (1832 px
+// over roughly 96 degrees, more with Link's render resolution raised) shows some 1400-2000 px of
+// it, so 2560 px wide leaves margin for a larger board or a higher Link resolution. The shape
+// stays the window's. -BlVrPanelScale= (Config::vrPanelScale) overrides the ratio (1 = the
+// window's own size); either way the ratio is at most 4 and neither side passes 4096 px, which
+// bounds the four shared textures and the panel pass's fill cost.
+void panelSize(UINT width, UINT height, float* scale, uint32_t* panelW, uint32_t* panelH) {
+    float s = config().vrPanelScale;
+    if (s <= 0) s = std::max(1.0f, 2560.0f / (float)std::max<UINT>(width, 1));
+    s = std::min(s, 4.0f);
+    if (width) s = std::min(s, 4096.0f / (float)width);
+    if (height) s = std::min(s, 4096.0f / (float)height);
+    *scale = s;
+    *panelW = (uint32_t)std::max(1.0f, std::round((float)width * s));
+    *panelH = (uint32_t)std::max(1.0f, std::round((float)height * s));
+}
+
+}  // namespace
+
 bool UeLink::createImages(UINT width, UINT height) {
     // No generation while the textures are remade: the application opens none, and one it is opening right now
     // is dropped when it sees that the number has changed after it read depthWanted / motionWanted
@@ -475,9 +498,17 @@ bool UeLink::createImages(UINT width, UINT height) {
             break;
         }
     }
+    panelWidth_ = panelHeight_ = 0;
+    panelScale_ = 1;
+    ctrl_->panelWidth = ctrl_->panelHeight = 0;
     if (panelWanted_) {
-        // drawn by this side (the renderer, over transparency), read by the application
+        // drawn by this side (the renderer, over transparency), read by the application; at the
+        // headset's resolution rather than the window's (panelSize above), told to the application
+        // in panelWidth / panelHeight before the generation is announced
+        panelSize(width, height, &panelScale_, &panelWidth_, &panelHeight_);
         d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        d.Width = panelWidth_;
+        d.Height = panelHeight_;
         for (uint32_t i = 0; i < blf::kImageCount; ++i) {
             wchar_t suffix[32];
             swprintf(suffix, 32, L"panel%u.%u", generation_, i);
@@ -490,6 +521,8 @@ bool UeLink::createImages(UINT width, UINT height) {
                 log("ue: shared panel texture %u could not be created 0x%08lX - no cab panel in the headset", i, hr);
                 panelWanted_ = false;
                 ctrl_->panelWanted = 0;
+                panelWidth_ = panelHeight_ = 0;
+                panelScale_ = 1;
                 for (auto& h : panelHandles_) {
                     if (h) CloseHandle(h);
                     h = nullptr;
@@ -501,7 +534,12 @@ bool UeLink::createImages(UINT width, UINT height) {
                 break;
             }
         }
-        if (panelWanted_) log("ue: shared panel textures %ux%u, generation %u (VR cab panel)", width, height, generation_);
+        if (panelWanted_) {
+            ctrl_->panelWidth = panelWidth_;
+            ctrl_->panelHeight = panelHeight_;
+            log("ue: shared panel textures %ux%u (%.2fx the %ux%u window), generation %u (VR cab panel)",
+                panelWidth_, panelHeight_, panelScale_, width, height, generation_);
+        }
     }
     for (auto& cam : ctrl_->cams) cam.frameSeq = 0;
     for (auto& info : ctrl_->images) info.fenceValue = UINT64_MAX;
@@ -527,8 +565,14 @@ bool UeLink::wantsDepth() const { return motionWanted_ || config().glassRain; }
 
 bool UeLink::depthSettingChanged() const {
     // (the panel's sharing follows VR mode the same way: switching it while BVE runs remakes the
-    // shared textures with or without the panel pictures)
-    return ctrl_ && (depthWanted_ != wantsDepth() || panelWanted_ != (config().vrMode && panelFence_ != nullptr));
+    // shared textures with or without the panel pictures; so does a -BlVrPanelScale= change)
+    if (!ctrl_) return false;
+    if (depthWanted_ != wantsDepth() || panelWanted_ != (config().vrMode && panelFence_ != nullptr)) return true;
+    if (!panelWanted_) return false;
+    float scale;
+    uint32_t w, h;
+    panelSize(ctrl_->width, ctrl_->height, &scale, &w, &h);
+    return w != panelWidth_ || h != panelHeight_;
 }
 
 // The renderer drew panel picture `index` and signalled the panel fence behind it on its queue:

@@ -39,7 +39,7 @@ struct PassConstants {
     float fogColor[4];
     float texFactor[4];
     float viewport[4];  // x, y, w, h
-    float zRange[4];    // minZ, maxZ, -, -
+    float zRange[4];    // minZ, maxZ, the target's scale against the viewport (0 = 1; the panel apart), -
     float eyePos[3];
     uint32_t flags;
     float fogStart, fogEnd, fogDensity;

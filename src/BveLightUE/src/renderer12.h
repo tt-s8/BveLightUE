@@ -466,7 +466,7 @@ private:
     // drawn a second time into the next shared panel texture, over transparency, in the same
     // command list as the frame. panelPending* is what render() signals and announces after the
     // commands are submitted (index UINT32_MAX: none this frame).
-    void drawPanelApart(const FrameRecord& rec, size_t begin, uint32_t firstDraw, uint64_t drawCbVa);
+    void drawPanelApart(FrameCtx& f, const FrameRecord& rec, size_t begin, uint32_t firstDraw, uint64_t drawCbVa);
     ComPtr<ID3D12DescriptorHeap> panelRtvHeap_, panelDsvHeap_;
     ComPtr<ID3D12Resource> panelDepth_;
     uint32_t panelRtvGeneration_ = 0;

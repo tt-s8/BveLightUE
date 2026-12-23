@@ -1292,8 +1292,13 @@ size_t sceneRange(const FrameRecord& rec, size_t& rtBegin, size_t& rtEnd) {
 // (alpha as coverage). A target clear of BVE's is left out: it would fill the transparency the
 // window needs (the panel stage does not clear the target in the frames measured; if a vehicle did,
 // its panel picture would keep what the draws leave). Depth clears are BVE's, on a depth buffer of
-// this pass's own - the main loop's already holds this frame's panel.
-void Renderer::drawPanelApart(const FrameRecord& rec, size_t begin, uint32_t firstDraw, uint64_t drawCbVa) {
+// this pass's own - the main loop's already holds this frame's panel. The picture is larger than
+// the window (UeLink::panelScale, docs/VR.md): the viewport, the scissor and the clear rectangles
+// are scaled by it, which scales every draw with them - pre-transformed vertices become NDC in the
+// shader from the unscaled viewport (gViewport) and land scaled through the viewport transform,
+// and 3D draws are NDC already. The one place that counts pixels is the shader's half-pixel shift,
+// told the scale through the pass constants' zRange[2] (copies of the passes this draws with).
+void Renderer::drawPanelApart(FrameCtx& f, const FrameRecord& rec, size_t begin, uint32_t firstDraw, uint64_t drawCbVa) {
     panelPendingIndex_ = UINT32_MAX;
     if (!ue_ || !ue_->panelWanted() || begin >= rec.cmds.size()) return;
     const uint32_t index = panelNext_;
@@ -1320,7 +1325,8 @@ void Renderer::drawPanelApart(const FrameRecord& rec, size_t begin, uint32_t fir
         }
         panelDepth_.Reset();
         auto hp = heapProps(D3D12_HEAP_TYPE_DEFAULT);
-        auto rd = tex2DDesc(DXGI_FORMAT_R24G8_TYPELESS, width_, height_, 1, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+        auto rd = tex2DDesc(DXGI_FORMAT_R24G8_TYPELESS, ue_->panelWidth(), ue_->panelHeight(), 1,
+                            D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
         D3D12_CLEAR_VALUE cv{};
         cv.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
         cv.DepthStencil.Depth = 1.0f;
@@ -1347,6 +1353,11 @@ void Renderer::drawPanelApart(const FrameRecord& rec, size_t begin, uint32_t fir
     cl_->SetDescriptorHeaps(2, heaps);
     cl_->IASetVertexBuffers(1, 1, &dummyVbv_);
     const auto sampBase = sampHeap_->GetGPUDescriptorHandleForHeapStart();
+    const float scale = ue_->panelScale();
+    // pass constants with the scale in zRange[2] (the shader's half-pixel shift), made on first
+    // use of a pass; at scale 1 the main loop's own constants serve
+    std::vector<uint64_t> scaledPassVA;
+    if (scale != 1.0f) scaledPassVA.assign(rec.passes.size(), 0);
     uint32_t curPass = UINT32_MAX, curPipe = UINT32_MAX, curSamp = UINT32_MAX, curSrv = UINT32_MAX;
     uint8_t curTopo = 0;
     for (size_t i = begin; i < rec.cmds.size(); ++i) {
@@ -1355,10 +1366,11 @@ void Renderer::drawPanelApart(const FrameRecord& rec, size_t begin, uint32_t fir
             UINT df = ((c.clearFlags & D3DCLEAR_ZBUFFER) ? D3D12_CLEAR_FLAG_DEPTH : 0) |
                       ((c.clearFlags & D3DCLEAR_STENCIL) ? D3D12_CLEAR_FLAG_STENCIL : 0);
             if (df) {
-                D3D12_RECT rc{(LONG)c.clearVp.X, (LONG)c.clearVp.Y, (LONG)(c.clearVp.X + c.clearVp.Width),
-                              (LONG)(c.clearVp.Y + c.clearVp.Height)};
-                rc.right = std::min<LONG>(rc.right, (LONG)width_);
-                rc.bottom = std::min<LONG>(rc.bottom, (LONG)height_);
+                D3D12_RECT rc{(LONG)std::floor(c.clearVp.X * scale), (LONG)std::floor(c.clearVp.Y * scale),
+                              (LONG)std::ceil((c.clearVp.X + c.clearVp.Width) * scale),
+                              (LONG)std::ceil((c.clearVp.Y + c.clearVp.Height) * scale)};
+                rc.right = std::min<LONG>(rc.right, (LONG)ue_->panelWidth());
+                rc.bottom = std::min<LONG>(rc.bottom, (LONG)ue_->panelHeight());
                 if (rc.right > rc.left && rc.bottom > rc.top)
                     cl_->ClearDepthStencilView(dsv, (D3D12_CLEAR_FLAGS)df, c.clearZ, (UINT8)c.clearStencil, 1, &rc);
             }
@@ -1369,11 +1381,24 @@ void Renderer::drawPanelApart(const FrameRecord& rec, size_t begin, uint32_t fir
         if (c.pass != curPass) {
             curPass = c.pass;
             const D3DVIEWPORT9& v = rec.passes[c.pass].vp;
-            D3D12_VIEWPORT vp{(float)v.X, (float)v.Y, (float)v.Width, (float)v.Height, v.MinZ, v.MaxZ};
-            D3D12_RECT sc{(LONG)v.X, (LONG)v.Y, (LONG)(v.X + v.Width), (LONG)(v.Y + v.Height)};
+            D3D12_VIEWPORT vp{v.X * scale, v.Y * scale, v.Width * scale, v.Height * scale, v.MinZ, v.MaxZ};
+            D3D12_RECT sc{(LONG)std::floor(v.X * scale), (LONG)std::floor(v.Y * scale),
+                          (LONG)std::ceil((v.X + v.Width) * scale), (LONG)std::ceil((v.Y + v.Height) * scale)};
             cl_->RSSetViewports(1, &vp);
             cl_->RSSetScissorRects(1, &sc);
-            cl_->SetGraphicsRootConstantBufferView(1, passVA_[c.pass]);
+            uint64_t passVa = passVA_[c.pass];
+            if (scale != 1.0f) {
+                if (!scaledPassVA[c.pass]) {
+                    Upload u = allocUpload(f, sizeof(PassConstants), 256);
+                    if (u.ptr) {
+                        memcpy(u.ptr, &rec.passes[c.pass].cb, sizeof(PassConstants));
+                        ((PassConstants*)u.ptr)->zRange[2] = scale;
+                    }
+                    scaledPassVA[c.pass] = u.va;
+                }
+                if (scaledPassVA[c.pass]) passVa = scaledPassVA[c.pass];
+            }
+            cl_->SetGraphicsRootConstantBufferView(1, passVa);
         }
         if (c.pipe != curPipe) {
             curPipe = c.pipe;
@@ -1838,7 +1863,7 @@ void Renderer::render(const FrameRecord& rec, std::vector<uint32_t>* capture, bo
     //          application's picture (the panel is what follows it) and while it shares panel
     //          pictures; the fence behind it is signalled after the commands are submitted (4)
     panelPendingIndex_ = UINT32_MAX;
-    if (ueNow && drawCB.ptr) drawPanelApart(rec, ueEnd, firstDraw, drawCB.va);
+    if (ueNow && drawCB.ptr) drawPanelApart(f, rec, ueEnd, firstDraw, drawCB.va);
 
     // ---- 3a. the rate frame generation really shows, over BVE's 2D (and so in frame generation's UI layer)
     // only over a running scenario (a 3D scene this frame): after the scenario ends BVE shows its menus and

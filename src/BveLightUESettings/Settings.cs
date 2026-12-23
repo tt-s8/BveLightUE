@@ -357,7 +357,7 @@ namespace BveLightUESettings
                 .VrChoice("-BlVrKeyReset1", "保安装置リセット 1 (右スティック押し込み)", "Delete", null, vrKeys).Applies(Category.AfterAppRestart)
                 .VrChoice("-BlVrKeyReset2", "保安装置リセット 2 (左スティック押し込み)", "End", null, vrKeys).Applies(Category.AfterAppRestart)
 
-                .Heading("運転台パネルの板", "眼点の前に置く運転台パネルの板です。解像度は BVE ウィンドウの大きさに依ります。")
+                .Heading("運転台パネルの板", "眼点の前に置く運転台パネルの板です。絵はヘッドセットの解像度で描かれるので、BVE ウィンドウの大きさには依りません。")
                 .VrBool("-BlVrPanel", "運転台パネルの板を使う", "1", "オフにすると計器 HUD の板も出ない").Applies(Category.AfterAppRestart)
                 .VrInt("-BlVrPanelDist", "距離 (cm)", 70, 20, 300, null).Applies(Category.AfterAppRestart)
                 .VrInt("-BlVrPanelWidth", "幅 (cm)", 100, 20, 400, null).Applies(Category.AfterAppRestart)
@@ -366,6 +366,7 @@ namespace BveLightUESettings
                 .VrFloat("-BlVrPanelAlpha", "不透明度 (倍率)", "1.35", 0.1, 3, 2, 0.05, "スタフなど半透明部分が薄く見えるときに上げる").Applies(Category.AfterAppRestart)
                 .VrFloat("-BlVrPanelGain", "明るさ (倍率)", "1.1", 0.1, 3, 2, 0.05, null).Applies(Category.AfterAppRestart)
                 .VrFloat("-BlVrPanelBacking", "暗い下地の濃さ", "0.3", 0, 0.9, 2, 0.05, "0 = 下地なし。白い文字が景色に埋もれるときに上げる").Applies(Category.AfterAppRestart)
+                .VrFloat("-BlVrPanelScale", "パネルの描画解像度 (ウィンドウ比)", "0", 0, 4, 2, 0.25, "0 = 自動 (幅 2560 px で描く)。1 = BVE ウィンドウと同じ大きさ。大きいほど文字は鮮明だが重くなる (最大 4 倍・4096 px)").Applies(Category.AfterAppRestart)
 
                 .Heading("計器 HUD", "速度・次の停車駅と時刻・停止位置・制限速度を文字で出す板です (板の切替キーで表示)。")
                 .VrBool("-BlVrHud", "計器 HUD を使う", "1", null).Applies(Category.AfterAppRestart)

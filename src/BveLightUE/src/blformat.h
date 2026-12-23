@@ -197,13 +197,19 @@ struct Light {
 // and, only while Control::panelWanted is 1 (the VR fork's cab panel in the headset, docs/VR.md;
 // version 17), the other way round - written by BVE, read by the application:
 //
-//   BveLightUE.<pid>.panel<generation>.<n> kImageCount textures of the same size, BGRA8: the cab panel
+//   BveLightUE.<pid>.panel<generation>.<n> kImageCount textures of Control::panelWidth x panelHeight
+//                                        (version 19; before, the images' size), BGRA8: the cab panel
 //                                        and BVE's 2D overlay alone (the draws after the 3D scene),
 //                                        drawn over transparency: colour premultiplied by alpha,
 //                                        alpha = how much of the pixel they cover, so the window
 //                                        part of the panel stays see-through
 //   BveLightUE.<pid>.panelfence            a fence the BVE side signals after each panel picture;
 //                                        Control::panels announces them as images[] does the pictures
+//
+// The panel picture's size (version 19, docs/VR.md): panelWidth / panelHeight, written by BVE as
+// panelWanted is. The panel is drawn at the headset's resolution rather than the BVE window's
+// (2560 px wide unless -BlVrPanelScale= says otherwise), so a small window does not make the
+// board in the headset coarse; the shape is the window's, so the board's aspect is unchanged.
 //
 // The VR instrument HUD (version 18, docs/VR.md): Control::hud, written by the BVE side about ten
 // times a second while -BveVR is in [UE] Args, read by the application for its text board. The
@@ -252,7 +258,7 @@ struct Light {
 // started with (BveLink.cpp EngineAdapterIndex; -1 = it does not see that adapter) and
 // appResult = APP_WRONG_ADAPTER, and ends with kExitWrongAdapter. A LUID is one number here: LowPart in the
 // low 32 bits, HighPart in the high ones.
-constexpr uint32_t kLinkVersion = 18;
+constexpr uint32_t kLinkVersion = 19;
 constexpr uint32_t kAnswerSinceVersion = 12;  // the first version with Control::appLinkVersion / appResult
 constexpr int kExitLinkVersion = 23;  // exit code of the application: the link version is not its own
 constexpr int kExitWrongAdapter = 24;  // exit code of the application: its device is on another adapter than BVE's
@@ -362,6 +368,9 @@ struct Control {
                                // fenceValue on the panel fence (the picture is complete once it reaches it)
     // ---- the VR instrument HUD (version 18, see above)
     HudInfo hud;               // written by BVE while -BveVR is in [UE] Args
+    // ---- the panel picture's size (version 19, see above)
+    uint32_t panelWidth;       // written by BVE as panelWanted is: the panel textures' size (0 = none)
+    uint32_t panelHeight;
 };
 static_assert(sizeof(Control) <= kControlBytes, "Control must fit its shared block");
 
@@ -382,7 +391,7 @@ struct FrameSlot {
 // Both sides compile this header, so these hold for both. A change of any record or of Control fails
 // here: raise kLinkVersion (records of the scene file: kVersion as well) and write the new numbers
 // below together with the new version; the versions are part of the checks for that reason.
-static_assert(kLinkVersion == 18 && kVersion == 6, "layout changed? raise the version(s) and update the sizes below");
+static_assert(kLinkVersion == 19 && kVersion == 6, "layout changed? raise the version(s) and update the sizes below");
 static_assert(sizeof(FileHeader) == 8 && sizeof(RecordHeader) == 8, "file and record headers");
 static_assert(sizeof(Texture) == 24 && sizeof(Mesh) == 20 && sizeof(Material) == 56, "Texture / Mesh / Material records");
 static_assert(sizeof(Instance) == 80 && sizeof(Light) == 80, "Instance / Light (follow the Frame in a frame slot)");
@@ -398,7 +407,9 @@ static_assert(offsetof(Control, adapterLuid) == 5368 && offsetof(Control, appAda
               "Control: the graphics adapter (version 16)");
 static_assert(offsetof(Control, panelWanted) == 5392 && offsetof(Control, panels) == 5400,
               "Control: the cab panel (version 17)");
-static_assert(sizeof(HudInfo) == 184 && offsetof(Control, hud) == 5464 && sizeof(Control) == 5648,
+static_assert(sizeof(HudInfo) == 184 && offsetof(Control, hud) == 5464,
               "Control: the VR instrument HUD (version 18)");
+static_assert(offsetof(Control, panelWidth) == 5648 && sizeof(Control) == 5656,
+              "Control: the panel picture's size (version 19)");
 
 }  // namespace blf

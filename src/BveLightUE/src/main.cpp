@@ -484,6 +484,13 @@ static void readLiveSettings(Config& c) {
         std::wstring args = c.ueArgs;
         for (auto& ch : args) ch = (wchar_t)towlower(ch);
         c.vrMode = args.find(L"-bvevr") != std::wstring::npos;
+        // -BlVrPanelScale=<n>: how large the cab panel picture shared with the application is drawn
+        // against the BVE window (0 = automatic, docs/VR.md). The application ignores the token.
+        c.vrPanelScale = 0;
+        if (const size_t at = args.find(L"-blvrpanelscale="); at != std::wstring::npos) {
+            const double v = wcstod(args.c_str() + at + 16, nullptr);
+            c.vrPanelScale = (float)(v < 0 ? 0 : v > 4 ? 4 : v);
+        }
         if (c.vrMode && c.frameGen != 0) {
             c.frameGen = 0;
             log("config: [Render] FrameGen is off while -BveVR is in [UE] Args (VR display, docs/VR.md)");

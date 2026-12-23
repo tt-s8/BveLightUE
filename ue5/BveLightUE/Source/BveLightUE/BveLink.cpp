@@ -543,7 +543,10 @@ bool FBveLink::OpenImages()
 		return false;
 	}
 	OpenedGeneration = Generation;
-	OpenedPanelSize = New->bPanel ? New->Size : FIntPoint::ZeroValue;
+	// The panel picture's own size (blformat.h panelWidth / panelHeight): drawn at the headset's
+	// resolution, not the BVE window's, so it is not New->Size in general.
+	OpenedPanelSize = New->bPanel ? FIntPoint((int32)Control->panelWidth, (int32)Control->panelHeight)
+	                              : FIntPoint::ZeroValue;
 	PanelCopiedSeq = 0;
 	// The shared fence lives as long as BVE: when this is a new start of the application (a setting
 	// that needs one, or the last one ended), it stands at what the last one signalled. Counting on
@@ -558,7 +561,8 @@ bool FBveLink::OpenImages()
 	// (New is the render thread's from here on: read only)
 	UE_LOG(LogBveLink, Display, TEXT("shared images opened: generation %u, %dx%d%s%s"), Generation, New->Size.X, New->Size.Y,
 		New->bMotion ? TEXT(", with depth and object motion") : New->bDepth ? TEXT(", with depth") : TEXT(""),
-		New->bPanel ? TEXT(", with the cab panel") : TEXT(""));
+		New->bPanel ? *FString::Printf(TEXT(", with the cab panel (%dx%d)"), OpenedPanelSize.X, OpenedPanelSize.Y)
+		            : TEXT(""));
 	return true;
 }
 
