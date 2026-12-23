@@ -5,7 +5,7 @@
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SceneComponent.h"
-#include "Kismet/HeadMountedDisplayFunctionLibrary.h"
+#include "HeadMountedDisplayFunctionLibrary.h"  // XRBase module (UE 5.3+)
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 
