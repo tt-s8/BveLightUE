@@ -220,7 +220,12 @@ Args=-BveVR -vr -BlVrPanelDist=70 -BlVrPanelWidth=100 -BlVrPanelDrop=12 -BlVrPan
   `-BlVrKeyBrakeUp=Q` `-BlVrKeyBrakeDown=A` `-BlVrKeyHorn=Enter` `-BlVrKeyAts=Space`
   `-BlVrKeyReverserF=Up` `-BlVrKeyReverserB=Down` `-BlVrKeyReset1=Delete`
   `-BlVrKeyReset2=End`。値は英数字 1 文字か、Enter / Space / Comma / Period / Up / Down /
-  Left / Right / Home / End / Delete / Backspace / F1〜F12 です。
+  Left / Right / Home / End / Delete / Backspace / F1〜F12 です。左右のグリップ
+  （人差し指トリガーと合わせた 4 つのトリガー）も割り当て変更できます:
+  `-BlVrKeyLeftGrip=BoardCycle` `-BlVrKeyRightGrip=Recenter` が既定で、値は
+  `BoardCycle`（板の切替）/ `Recenter`（リセンター）/ `None`（なし）/ 上のキー名
+  （そのキーを送る）です。設定画面の VR タブ「コントローラーのキー割り当て」にも
+  4 つとも項目があります（左欄はボタン名のみ）。
 - **管理者実行の注意**: BVE を管理者として実行している場合、通常権限の UE アプリからの
   キー注入は Windows（UIPI）に止められ、コントローラー操作が効きません。その場合は
   BVE を通常権限で起動するか、UE アプリ側も管理者権限になるよう BVE の起動方法を
@@ -306,7 +311,9 @@ Select-String -Path $log -Pattern 'vr:|DLSS' | Select-Object -First 40
   届いたか）。最後の行が出ない場合は `vr: controller input not received yet ...`
   が 15 秒ごとに最大 5 回出ます（トリガー・スティックの生値、ボタンの状態、
   Enhanced Input の用意ができたか、HMD の接続状態を含みます）。その行を控えて
-  ください。あわせて、ヘッドセットを被っているか、コントローラーが起きているか、
+  ください。`vr: OpenXR interaction profiles in config:` の行も確認してください
+  （Oculus Touch を含む一覧が出るはずです。Khronos Simple だけの場合は設定が
+  壊れています）。あわせて、ヘッドセットを被っているか、コントローラーが起きているか、
   Link が接続できているか確認してください（OpenXR の入力はセッションがフォーカス
   状態になるまで届きません）。`controller input received` が出ていて BVE が反応
   しない場合は、BVE が管理者実行になっていないか確認してください
@@ -322,8 +329,11 @@ Select-String -Path $log -Pattern 'vr:|DLSS' | Select-Object -First 40
   優先される場合があります（DLSS 使用時は ScreenPercent を空にするのがおすすめです）。
 - **計器 HUD にしても何も出ない**: UE アプリのログに
   `vr: instrument HUD board ...`（板が作られたか）、`vr: board instrument HUD`
-  （F11 で切り替わったか）、`vr: instrument HUD first drawn`（文字が描かれたか）が
-  出ているか確認してください。情報が取れていない場合でも `-- km/h` の板は出ます。
+  （F11 で切り替わったか）、`vr: instrument HUD first drawn`（文字が描かれたか）、
+  `vr: HUD font measure ...`（フォントが読めたか。読めない場合はエンジン既定
+  フォントに切り替わります）が出ているか確認してください。情報が取れていない
+  場合でも `-- km/h` の板は出ます。板は出るのに文字だけ出なかった問題
+  （2026-12-23）は、下地の描画順と再描画不足を直しています。
 - **計器 HUD が `--` ばかり**: 車両に ATS プラグインが無いと速度・位置が取れません。
   次の停車駅が出ない場合は d3d9 側ログの `vr hud:` 行で、停車位置が何件読めたか
   確認してください（マップに `Station[key].Put` が無い路線では出ません）。

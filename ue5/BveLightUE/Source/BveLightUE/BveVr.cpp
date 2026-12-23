@@ -26,7 +26,10 @@
 #include "MeshDescription.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Misc/ConfigCacheIni.h"  // GConfig (the OpenXR interaction profiles in force, logged)
 #include "Misc/Paths.h"
+#include "Framework/Application/SlateApplication.h"  // the HUD font measure (below)
+#include "Fonts/FontMeasure.h"
 #include "Fonts/CompositeFont.h"  // FCompositeFont (the HUD text, from a system font file)
 #include "Styling/CoreStyle.h"  // FCoreStyle::GetDefaultFontStyle (the HUD fallback font)
 #include "Styling/SlateTypes.h"  // FSlateFontInfo (the HUD text, drawn from a system font file)
@@ -374,9 +377,13 @@ void DrawHud(UCanvas* Canvas, int32 Width, int32 Height)
 		bDrewOnce = true;
 		UE_LOG(LogBveVr, Display, TEXT("vr: instrument HUD first drawn (%dx%d)"), Width, Height);
 	}
-	// a dark, mostly opaque ground so the text reads against any scenery
+	// a dark, mostly opaque ground so the text reads against any scenery. Depth matters:
+	// canvas items are batched and sorted, and on the real machine the board showed the
+	// ground with no text at all - the full-board tile must stay behind the text whatever
+	// order the batches flush in, so the ground is put well below and the text well above.
 	FCanvasTileItem Ground(FVector2D(0, 0), FVector2D(Width, Height), FLinearColor(0.02f, 0.03f, 0.05f, 1.f));
 	Ground.BlendMode = SE_BLEND_Translucent;
+	Ground.Depth = -10.f;
 	Canvas->DrawItem(Ground);
 	TArray<FString> Lines;
 	HudText.ParseIntoArrayLines(Lines);
@@ -384,9 +391,28 @@ void DrawHud(UCanvas* Canvas, int32 Width, int32 Height)
 	for (int32 I = 0; I < Lines.Num(); ++I)
 	{
 		const float Size = I == 0 ? 92.f : 44.f;  // the speed first and largest
-		FCanvasTextItem Item(FVector2D(40.f, Y), FText::FromString(Lines[I]), HudFont(Size),
+		FSlateFontInfo Font = HudFont(Size);
+		if (I == 0)
+		{
+			// If the system font cannot be measured (the file did not load as a font), fall
+			// back to the engine font so at least the speed line shows; say which happened.
+			static int32 FontCheck = -1;  // -1 unknown, 0 system font unusable, 1 usable
+			if (FontCheck < 0 && FSlateApplication::IsInitialized())
+			{
+				const FVector2D Measured = FSlateApplication::Get().GetRenderer()->GetFontMeasureService()->Measure(Lines[I], Font);
+				FontCheck = Measured.X > 1.f ? 1 : 0;
+				UE_LOG(LogBveVr, Display, TEXT("vr: HUD font measure %.0fx%.0f for the first line (%s)"),
+					Measured.X, Measured.Y, FontCheck ? TEXT("system font") : TEXT("unusable - engine font fallback"));
+			}
+			if (FontCheck == 0)
+			{
+				Font = FCoreStyle::GetDefaultFontStyle(TEXT("Regular"), int32(Size));
+			}
+		}
+		FCanvasTextItem Item(FVector2D(40.f, Y), FText::FromString(Lines[I]), Font,
 			I == 0 ? FLinearColor(1.f, 1.f, 1.f, 1.f) : FLinearColor(0.85f, 0.92f, 1.f, 1.f));
 		Item.EnableShadow(FLinearColor(0.f, 0.f, 0.f, 0.9f));
+		Item.Depth = 10.f;  // above the ground tile, whatever the batch order (above)
 		Canvas->DrawItem(Item);
 		Y += Size * 1.45f;
 	}
@@ -557,9 +583,13 @@ void TickHud(const FBveFeatureState& State)
 			Text += FString::Printf(TEXT("  (%.0f m先 %.0f km/h)"), Hud.nextLimitDistM, Hud.nextLimitKmh);
 		}
 	}
-	if (Text != HudText)
+	// Redraw on change, and also twice a second regardless: the first draw can race the
+	// font loading, and with a static text ("-- km/h") nothing would ever redraw it.
+	static double NextForcedRedrawAt = 0.0;
+	if (Text != HudText || Now >= NextForcedRedrawAt)
 	{
 		HudText = Text;
+		NextForcedRedrawAt = Now + 0.5;
 		HudTarget->UpdateResource();  // redraws through OnCanvasRenderTargetUpdate
 	}
 }
@@ -598,6 +628,9 @@ void TickHud(const FBveFeatureState& State)
 //   right/left stick click Delete/End  safety-system reset (as the vehicle defines them)
 //   left grip             (internal)   board cycle: cab panel -> instrument HUD -> hidden
 //   right grip            (internal)   recentre, like F12
+// The grips are assignable too: -BlVrKeyLeftGrip= / -BlVrKeyRightGrip= take BoardCycle,
+// Recenter, None, or a key name (then that key is tapped). All four triggers (the two index
+// triggers and the two grips) appear in the settings window's VR tab.
 // Holding a grip while a stick is over repeats at the fastest rate from the start.
 // Repeat timing: -BlVrRepeatStart=<sec> (first interval, 0.20), -BlVrRepeatMin=<sec> (fastest,
 // 0.045), -BlVrRepeatAccel=<sec> (held time to reach the fastest, 0.9).
@@ -613,6 +646,12 @@ struct FControllerKeys
 	WORD Horn = VK_RETURN, Ats = VK_SPACE;
 	WORD ReverserF = VK_UP, ReverserB = VK_DOWN;
 	WORD Reset1 = VK_DELETE, Reset2 = VK_END;
+	// The grips (the other two triggers): an internal action or a key, -BlVrKeyLeftGrip= /
+	// -BlVrKeyRightGrip= (BoardCycle / Recenter / None, or a key name as the others).
+	enum class EGripAction : int32 { BoardCycle, Recenter, None, Key };
+	EGripAction LeftGripAction = EGripAction::BoardCycle;
+	EGripAction RightGripAction = EGripAction::Recenter;
+	WORD LeftGripVk = 0, RightGripVk = 0;
 	bool bParsed = false;
 };
 FControllerKeys ControllerKeys;
@@ -668,6 +707,20 @@ WORD ParseVk(const TCHAR* Arg, WORD Default)
 		}
 	}
 	return Default;
+}
+
+void ParseGrip(const TCHAR* Arg, FControllerKeys::EGripAction& Action, WORD& Vk)
+{
+	FString Value;
+	if (!FParse::Value(FCommandLine::Get(), Arg, Value) || Value.IsEmpty())
+	{
+		return;
+	}
+	if (Value.Equals(TEXT("BoardCycle"), ESearchCase::IgnoreCase)) { Action = FControllerKeys::EGripAction::BoardCycle; return; }
+	if (Value.Equals(TEXT("Recenter"), ESearchCase::IgnoreCase)) { Action = FControllerKeys::EGripAction::Recenter; return; }
+	if (Value.Equals(TEXT("None"), ESearchCase::IgnoreCase)) { Action = FControllerKeys::EGripAction::None; return; }
+	Vk = ParseVk(Arg, 0);
+	Action = Vk ? FControllerKeys::EGripAction::Key : FControllerKeys::EGripAction::None;
 }
 
 void SendKey(WORD Vk, bool bDown)
@@ -752,7 +805,24 @@ void SetupControllerInput(APlayerController* PC)
 	{
 		return;
 	}
-	CI.bTried = true;
+	// Say what the OpenXR plug-in was told to bind through (Config/DefaultEngine.ini): if
+	// only the Khronos Simple profile is listed here, the ini array lost its "+" prefixes
+	// and no trigger/face button can ever be reported (the 2026-12-23 real-machine case).
+	{
+		static bool bLoggedProfiles = false;
+		if (!bLoggedProfiles)
+		{
+			bLoggedProfiles = true;
+			TArray<FString> Profiles;
+			GConfig->GetArray(TEXT("/Script/OpenXRInput.OpenXRInputSettings"), TEXT("InteractionProfiles"), Profiles, GEngineIni);
+			UE_LOG(LogBveVr, Display, TEXT("vr: OpenXR interaction profiles in config: %s"),
+				Profiles.Num() ? *FString::Join(Profiles, TEXT(", ")) : TEXT("(none - plug-in defaults)"));
+			FString Mappable;
+			GConfig->GetString(TEXT("/Script/OpenXRInput.OpenXRInputSettings"), TEXT("MappableInputConfigForXR"), Mappable, GEngineIni);
+			UE_LOG(LogBveVr, Display, TEXT("vr: OpenXR mappable input config for XR: %s"),
+				Mappable.IsEmpty() ? TEXT("(none - legacy mappings only)") : *Mappable);
+		}
+	}
 	RegisterControllerKeys();
 	ULocalPlayer* LocalPlayer = PC->GetLocalPlayer();
 	UEnhancedInputLocalPlayerSubsystem* Subsystem =
@@ -786,6 +856,7 @@ void SetupControllerInput(APlayerController* PC)
 		CI.Buttons[I] = MakeAction(EInputActionValueType::Boolean, ButtonKeys[I]);
 	}
 	Subsystem->AddMappingContext(Context, 100);
+	CI.bTried = true;  // only once it worked: a missing subsystem early on is retried in Tick
 	CI.bReady = true;
 	UE_LOG(LogBveVr, Display, TEXT("vr: controller Enhanced Input context added (player input: %s)"),
 		PC->PlayerInput ? *PC->PlayerInput->GetClass()->GetName() : TEXT("(none)"));
@@ -812,6 +883,8 @@ void TickController(const FBveFeatureState& State)
 		K.ReverserB = ParseVk(TEXT("-BlVrKeyReverserB="), K.ReverserB);
 		K.Reset1 = ParseVk(TEXT("-BlVrKeyReset1="), K.Reset1);
 		K.Reset2 = ParseVk(TEXT("-BlVrKeyReset2="), K.Reset2);
+		ParseGrip(TEXT("-BlVrKeyLeftGrip="), K.LeftGripAction, K.LeftGripVk);
+		ParseGrip(TEXT("-BlVrKeyRightGrip="), K.RightGripAction, K.RightGripVk);
 		FParse::Value(FCommandLine::Get(), TEXT("-BlVrRepeatStart="), RepeatStart);
 		FParse::Value(FCommandLine::Get(), TEXT("-BlVrRepeatMin="), RepeatMin);
 		FParse::Value(FCommandLine::Get(), TEXT("-BlVrRepeatAccel="), RepeatAccel);
@@ -993,13 +1066,22 @@ void TickController(const FBveFeatureState& State)
 			TapKey(TapVk[I]);
 		}
 	}
+	auto GripPressed = [&](FControllerKeys::EGripAction Action, WORD Vk, const TCHAR* Why) {
+		switch (Action)
+		{
+		case FControllerKeys::EGripAction::BoardCycle: TogglePanel(Why); break;
+		case FControllerKeys::EGripAction::Recenter: Recenter(Why); break;
+		case FControllerKeys::EGripAction::Key: TapKey(Vk); break;
+		case FControllerKeys::EGripAction::None: break;
+		}
+	};
 	if (Buttons[4] && !bButtonWasDown[4])
 	{
-		TogglePanel(TEXT("left grip"));
+		GripPressed(K.LeftGripAction, K.LeftGripVk, TEXT("left grip"));
 	}
 	if (Buttons[5] && !bButtonWasDown[5])
 	{
-		Recenter(TEXT("right grip"));
+		GripPressed(K.RightGripAction, K.RightGripVk, TEXT("right grip"));
 	}
 	for (int32 I = 0; I < 8; ++I)
 	{
@@ -1052,6 +1134,17 @@ void BveVr::Setup(FBveFeatureState& State)
 	}
 	SetupPanel(State);
 	SetupHud(State);
+	// Register the controller keys and mapping context as early as a player controller
+	// exists, before the HMD session settles: the OpenXR actions are built from the declared
+	// mappings when the session starts, so the earlier everything is declared, the better.
+	// TickController retries until it succeeds.
+	if (State.World)
+	{
+		if (APlayerController* PC = State.World->GetFirstPlayerController())
+		{
+			SetupControllerInput(PC);
+		}
+	}
 	// The mirror window on the monitor is the operator's side screen: keep the mouse
 	// cursor visible over it (the game input mode hides it by default).
 	if (State.World)
