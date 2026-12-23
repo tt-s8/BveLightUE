@@ -46,7 +46,7 @@ void BveVr::Setup(FBveFeatureState& State)
 	// both); enabling here as well covers the headset connecting after the start (Tick retries).
 	UHeadMountedDisplayFunctionLibrary::EnableHMD(true);
 	// Seated: the origin is the eye, not the floor. The eye point itself comes from BVE.
-	UHeadMountedDisplayFunctionLibrary::SetTrackingOrigin(EHMDTrackingOrigin::Eye);
+	UHeadMountedDisplayFunctionLibrary::SetTrackingOrigin(EHMDTrackingOrigin::Local);
 
 	if (State.Camera)
 	{
@@ -92,7 +92,7 @@ void BveVr::Tick(const FBveFeatureState& State)
 		{
 			NextEnableTryAt = Now + 1.0;
 			UHeadMountedDisplayFunctionLibrary::EnableHMD(true);
-			UHeadMountedDisplayFunctionLibrary::SetTrackingOrigin(EHMDTrackingOrigin::Eye);
+			UHeadMountedDisplayFunctionLibrary::SetTrackingOrigin(EHMDTrackingOrigin::Local);
 		}
 		bHmdWasEnabled = false;
 		return;
