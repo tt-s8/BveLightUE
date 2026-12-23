@@ -986,6 +986,30 @@ void TickController(const FBveFeatureState& State)
 			}
 		}
 	}
+	// Simple diagnostic (-BlVrControllerDebug=1): the raw OculusTouch_* values once a
+	// second, so whether input arrives at all can be judged from the log alone. Off by
+	// default; the not-received log below always carries the merged raw values too.
+	{
+		static int32 ControllerDebug = -1;
+		if (ControllerDebug < 0)
+		{
+			ControllerDebug = 0;
+			FParse::Value(FCommandLine::Get(), TEXT("-BlVrControllerDebug="), ControllerDebug);
+		}
+		static double NextDebugLogAt = 0.0;
+		if (ControllerDebug && Now >= NextDebugLogAt)
+		{
+			NextDebugLogAt = Now + 1.0;
+			static const FKey KeyRightGripAxis(TEXT("OculusTouch_Right_Grip_Axis"));
+			static const FKey KeyLeftGripAxis(TEXT("OculusTouch_Left_Grip_Axis"));
+			UE_LOG(LogBveVr, Display,
+				TEXT("vr: controller debug R trig %.2f L trig %.2f R grip %.2f L grip %.2f R stickY %.2f L stickY %.2f A %d B %d X %d Y %d"),
+				MergedTrigger[0], MergedTrigger[1],
+				PC->GetInputAnalogKeyState(KeyRightGripAxis), PC->GetInputAnalogKeyState(KeyLeftGripAxis),
+				MergedRightY, MergedLeftY,
+				Buttons[0] ? 1 : 0, Buttons[1] ? 1 : 0, Buttons[2] ? 1 : 0, Buttons[3] ? 1 : 0);
+		}
+	}
 	if (!bControllerSeen &&
 		(FMath::Abs(MergedRightY) > 0.1f || FMath::Abs(MergedLeftY) > 0.1f || MergedTrigger[0] > 0.1f || MergedTrigger[1] > 0.1f ||
 			Buttons[0] || Buttons[1] || Buttons[2] || Buttons[3] || Buttons[4] || Buttons[5] || Buttons[6] || Buttons[7]))

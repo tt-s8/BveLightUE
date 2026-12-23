@@ -316,7 +316,9 @@ Select-String -Path $log -Pattern 'vr:|DLSS' | Select-Object -First 40
   （Oculus Touch を含む一覧が出るはずです。Khronos Simple だけの場合は設定が
   壊れています）。入力キーは `OculusTouch_*`（UE 5.8 の OpenXR プラグインは
   `Profile_Hand_Identifier_Component` 形式のキー名しかバインドしません。旧
-  `MotionController_*` 名では値が常に 0 でした）。あわせて、ヘッドセットを
+  `MotionController_*` 名では値が常に 0 でした）。`-BlVrControllerDebug=1` を
+  `[UE] Args` に足すと、左右トリガー・グリップ・スティック Y・A/B/X/Y の生値が
+  1 秒ごとに `vr: controller debug ...` と出ます。あわせて、ヘッドセットを
   被っているか、コントローラーが起きているか、
   Link が接続できているか確認してください（OpenXR の入力はセッションがフォーカス
   状態になるまで届きません）。`controller input received` が出ていて BVE が反応
