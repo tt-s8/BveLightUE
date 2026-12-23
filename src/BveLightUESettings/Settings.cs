@@ -266,9 +266,9 @@ namespace BveLightUESettings
             return l.ToArray();
         }
 
-        // The grips can also do the two internal actions (board cycle / recentre) or nothing,
-        // besides sending a key like the other buttons (BveVr.cpp ParseGrip).
-        private static string[] VrGripChoices()
+        // Every control can also do the two internal actions (board cycle / recentre) or
+        // nothing, besides sending a key (BveVr.cpp ParseBinding).
+        private static string[] VrBindingChoices()
         {
             var l = new List<string> { "BoardCycle", "Recenter", "None" };
             l.AddRange(VrKeyChoices());
@@ -339,7 +339,6 @@ namespace BveLightUESettings
             // VR display (the fork's addition, docs/VR.md): every item is a token of [UE] Args
             // (VrArgs.cs), read by the Unreal application at its start, so a change restarts only
             // the application. The key names are the ones BveVr.cpp ParseVk takes.
-            string[] vrKeys = VrKeyChoices();
             list.Add(new Category("VR", "Quest などの PC VR ヘッドセット (Quest Link / OpenXR) で景色を立体視する設定です。変更は UE アプリの再起動で反映されます (BVE の再起動は不要)。")
                 .Heading("VR 表示", null)
                 .VrSwitch("VR 表示を使う", "オン: [UE] Args に -BveVR -vr を入れ、-RenderOffscreen を外す / オフ: 戻す。ヘッドセットは Quest Link で接続しておく")
@@ -354,19 +353,26 @@ namespace BveLightUESettings
                 .VrFloat("-BlVrRepeatMin", "長押しリピートの最速間隔 (秒)", "0.045", 0.02, 1, 3, 0.005, "深く長く押したときの間隔 (0.045 = 毎秒 20 ノッチ超)").Applies(Category.AfterAppRestart)
                 .VrFloat("-BlVrRepeatAccel", "最速になるまでの長押し時間 (秒)", "0.9", 0.1, 5, 2, 0.1, null).Applies(Category.AfterAppRestart)
 
-                .Heading("コントローラーのキー割り当て", "左がコントローラーのボタン、右がそのボタンで BVE に送るキーボードキーです。右の欄は一覧から選ぶほか、直接入力もできます。グリップは板の切替 (BoardCycle) とリセンター (Recenter) も選べます。")
-                .VrChoice("-BlVrKeyPowerUp", "右トリガー / 右スティック上", "Z", null, vrKeys).Applies(Category.AfterAppRestart)
-                .VrChoice("-BlVrKeyPowerDown", "右スティック下", "A", null, vrKeys).Applies(Category.AfterAppRestart)
-                .VrChoice("-BlVrKeyBrakeUp", "左トリガー / 左スティック下", "Q", "ツーハンドル車両の既定は . (Period)", vrKeys).Applies(Category.AfterAppRestart)
-                .VrChoice("-BlVrKeyBrakeDown", "左スティック上", "A", "ツーハンドル車両の既定は , (Comma)", vrKeys).Applies(Category.AfterAppRestart)
-                .VrChoice("-BlVrKeyRightGrip", "右グリップ", "Recenter", "Recenter = リセンター、BoardCycle = 板の切替、None = なし。キーを選ぶとそのキーを送る", VrGripChoices()).Applies(Category.AfterAppRestart)
-                .VrChoice("-BlVrKeyLeftGrip", "左グリップ", "BoardCycle", "BoardCycle = 板の切替、Recenter = リセンター、None = なし。キーを選ぶとそのキーを送る", VrGripChoices()).Applies(Category.AfterAppRestart)
-                .VrChoice("-BlVrKeyHorn", "A", "Enter", null, vrKeys).Applies(Category.AfterAppRestart)
-                .VrChoice("-BlVrKeyAts", "B", "Space", null, vrKeys).Applies(Category.AfterAppRestart)
-                .VrChoice("-BlVrKeyReverserF", "X", "Up", null, vrKeys).Applies(Category.AfterAppRestart)
-                .VrChoice("-BlVrKeyReverserB", "Y", "Down", null, vrKeys).Applies(Category.AfterAppRestart)
-                .VrChoice("-BlVrKeyReset1", "右スティック押し込み", "Delete", null, vrKeys).Applies(Category.AfterAppRestart)
-                .VrChoice("-BlVrKeyReset2", "左スティック押し込み", "End", null, vrKeys).Applies(Category.AfterAppRestart)
+                .Heading("コントローラーのキー割り当て", "左がコントローラーのボタン、右がそのボタンで BVE に送るキーボードキーです。ボタンごとに独立していて、同じキーを複数のボタンに割り当てるかどうかもここで決められます。右の欄は一覧から選ぶほか、直接入力もできます。BoardCycle = 板の切替、Recenter = リセンター、None = なし。トリガーとスティックは長押し・倒し続けで連続投入、A / B は押し続けている間キーを押し続けます。")
+                .VrChoice("-BlVrKeyRightTrigger", "右トリガー", "Z", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyLeftTrigger", "左トリガー", "Q", "ツーハンドル車両の既定は . (Period)", VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyRightGrip", "右グリップ", "Recenter", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyLeftGrip", "左グリップ", "BoardCycle", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyRightStickUp", "右スティック上", "Z", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyRightStickDown", "右スティック下", "A", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyRightStickLeft", "右スティック左", "None", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyRightStickRight", "右スティック右", "None", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyLeftStickUp", "左スティック上", "A", "ツーハンドル車両の既定は , (Comma)", VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyLeftStickDown", "左スティック下", "Q", "ツーハンドル車両の既定は . (Period)", VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyLeftStickLeft", "左スティック左", "None", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyLeftStickRight", "左スティック右", "None", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyRightStickClick", "右スティック押し込み", "Delete", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyLeftStickClick", "左スティック押し込み", "End", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyButtonA", "A", "Enter", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyButtonB", "B", "Space", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyButtonX", "X", "Up", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyButtonY", "Y", "Down", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
+                .VrChoice("-BlVrKeyMenu", "メニュー", "None", null, VrBindingChoices()).Applies(Category.AfterAppRestart)
 
                 .Heading("運転台パネルの板", "眼点の前に置く運転台パネルの板です。絵はヘッドセットの解像度で描かれるので、BVE ウィンドウの大きさには依りません。")
                 .VrBool("-BlVrPanel", "運転台パネルの板を使う", "1", "オフでも計器 HUD の板は出る").Applies(Category.AfterAppRestart)

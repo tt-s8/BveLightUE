@@ -191,42 +191,55 @@ Args=-BveVR -vr -BlVrPanelDist=70 -BlVrPanelWidth=100 -BlVrPanelDrop=12 -BlVrPan
 
 ## コントローラー操作
 
-既定で有効です（`-BlVrController=0` で無効）。既定マッピングは BVE の既定キーに合わせた
-ワンハンドル前提です。ツーハンドルの車両では `-BlVrOneHandle=0` を付けると
-左スティックがブレーキ（`.` / `,`）になります。
+既定で有効です（`-BlVrController=0` で無効）。コントローラーのボタン・トリガー・
+スティックの各方向はすべて独立に割り当てられます（同じ動作を複数のボタンに割り当てる
+かどうかは設定画面の VR タブ「コントローラーのキー割り当て」で決められます。左欄は
+ボタン名のみ、右欄で送るキーを選びます）。既定マッピングは BVE の既定キーに合わせた
+ワンハンドル前提で、ツーハンドルの車両では `-BlVrOneHandle=0` を付けると左トリガーと
+左スティック下／上の既定がブレーキ（`.` / `,`）になります。
 
-| コントローラー | BVE キー | 動作 |
+| コントローラー | 既定 | 動作 |
 |---|---|---|
 | **右トリガー（長押し）** | Z | **力行ノッチ上げを連続投入**（押し込み具合と長押し時間で加速） |
 | **左トリガー（長押し）** | Q（ワンハンドル）/ .（ツーハンドル） | **ブレーキノッチ上げを連続投入**（同上） |
+| 右グリップ | Recenter | リセンター（F12 と同じ）。スティック／トリガーと同時押しで最速リピート |
+| 左グリップ | BoardCycle | 板の切り替え（F11 と同じ）。同上 |
 | 右スティック上／下（倒し続ける） | Z / A | 力行ノッチ上げ／中立へ戻す（連続、加速あり） |
-| 左スティック下／上（倒し続ける） | Q / A（ワンハンドル既定） | ブレーキノッチ上げ／中立へ戻す（連続、加速あり） |
-| 左スティック下／上 | . / ,（`-BlVrOneHandle=0`） | ブレーキノッチ上げ／下げ |
-| A ボタン（押し続け） | Enter | 警笛 |
-| B ボタン（押し続け） | Space | ATS 確認 |
-| X / Y ボタン | ↑ / ↓ | レバーサー前進／後退 |
+| 右スティック左／右 | None | 既定ではなし（割り当て可能、連続投入） |
+| 左スティック下／上（倒し続ける） | Q / A（ワンハンドル既定）、. / ,（`-BlVrOneHandle=0`） | ブレーキノッチ上げ／中立へ戻す（連続、加速あり） |
+| 左スティック左／右 | None | 既定ではなし（割り当て可能、連続投入） |
 | 右／左スティック押し込み | Delete / End | 保安装置のリセット類（車両の定義による） |
-| 左グリップ | （内部） | 板の切り替え（F11 と同じ）。スティックと同時押しで最速リピート |
-| 右グリップ | （内部） | リセンター（F12 と同じ）。スティックと同時押しで最速リピート |
+| A ボタン（押し続け） | Enter | 警笛（押し続けている間キーを押し続ける） |
+| B ボタン（押し続け） | Space | ATS 確認（同上） |
+| X / Y ボタン | ↑ / ↓ | レバーサー前進／後退 |
+| メニュー | None | 既定ではなし（割り当て可能） |
 
 - トリガーは押し込み 0.25 を超えると 1 ノッチ入り、押し続ける間ノッチが連続で入ります。
   間隔は最初約 0.20 秒で、押し込みが深いほど・長く押すほど短くなり、最速約 0.045 秒
   （毎秒 20 ノッチ以上）まで加速します。まとめて力行／ブレーキを入れたいときは深く長く、
   1〜2 ノッチだけなら軽く短く押してください。
-- スティックも同じ加速リピートです（倒し具合 0.55 超で開始）。
+- スティックの各方向も同じ加速リピートです（倒し具合 0.55 超で開始）。
 - リピート間隔は引数で調整できます: `-BlVrRepeatStart`（最初の間隔、既定 0.20 秒）、
   `-BlVrRepeatMin`（最速の間隔、既定 0.045 秒）、`-BlVrRepeatAccel`
   （最速に達するまでの長押し時間、既定 0.9 秒）。
-- 各キーは引数で変えられます: `-BlVrKeyPowerUp=Z` `-BlVrKeyPowerDown=A`
-  `-BlVrKeyBrakeUp=Q` `-BlVrKeyBrakeDown=A` `-BlVrKeyHorn=Enter` `-BlVrKeyAts=Space`
-  `-BlVrKeyReverserF=Up` `-BlVrKeyReverserB=Down` `-BlVrKeyReset1=Delete`
-  `-BlVrKeyReset2=End`。値は英数字 1 文字か、Enter / Space / Comma / Period / Up / Down /
-  Left / Right / Home / End / Delete / Backspace / F1〜F12 です。左右のグリップ
-  （人差し指トリガーと合わせた 4 つのトリガー）も割り当て変更できます:
-  `-BlVrKeyLeftGrip=BoardCycle` `-BlVrKeyRightGrip=Recenter` が既定で、値は
-  `BoardCycle`（板の切替）/ `Recenter`（リセンター）/ `None`（なし）/ 上のキー名
-  （そのキーを送る）です。設定画面の VR タブ「コントローラーのキー割り当て」にも
-  4 つとも項目があります（左欄はボタン名のみ）。
+- 各ボタンの割り当ては引数でも変えられます: `-BlVrKeyRightTrigger=Z`
+  `-BlVrKeyLeftTrigger=Q` `-BlVrKeyRightGrip=Recenter` `-BlVrKeyLeftGrip=BoardCycle`
+  `-BlVrKeyRightStickUp=Z` `-BlVrKeyRightStickDown=A` `-BlVrKeyRightStickLeft=None`
+  `-BlVrKeyRightStickRight=None` `-BlVrKeyLeftStickUp=A` `-BlVrKeyLeftStickDown=Q`
+  `-BlVrKeyLeftStickLeft=None` `-BlVrKeyLeftStickRight=None`
+  `-BlVrKeyRightStickClick=Delete` `-BlVrKeyLeftStickClick=End` `-BlVrKeyButtonA=Enter`
+  `-BlVrKeyButtonB=Space` `-BlVrKeyButtonX=Up` `-BlVrKeyButtonY=Down`
+  `-BlVrKeyMenu=None`。値は英数字 1 文字か、Enter / Space / Comma / Period / Up / Down /
+  Left / Right / Home / End / Delete / Backspace / Escape / Tab / F1〜F12 か、
+  `BoardCycle`（板の切替）/ `Recenter`（リセンター）/ `None`（なし）です。
+  トリガーとスティック方向に `BoardCycle` / `Recenter` を割り当てた場合は、倒した瞬間に
+  1 回だけ働きます（連続投入はキーのときだけ）。
+- 旧形式の共有トークン（`-BlVrKeyPowerUp` `-BlVrKeyPowerDown` `-BlVrKeyBrakeUp`
+  `-BlVrKeyBrakeDown` `-BlVrKeyHorn` `-BlVrKeyAts` `-BlVrKeyReverserF` `-BlVrKeyReverserB`
+  `-BlVrKeyReset1` `-BlVrKeyReset2`）も読みます。そのトークンが駆動していたボタン全部の
+  既定として扱われ、ボタンごとのトークンがあればそちらが優先されます。設定画面でも
+  旧トークンの値が各行に表示され、行を変更するとボタンごとのトークンとして保存されます
+  （既存の設定は壊れません）。
 - **管理者実行の注意**: BVE を管理者として実行している場合、通常権限の UE アプリからの
   キー注入は Windows（UIPI）に止められ、コントローラー操作が効きません。その場合は
   BVE を通常権限で起動するか、UE アプリ側も管理者権限になるよう BVE の起動方法を

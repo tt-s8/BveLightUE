@@ -634,55 +634,72 @@ void TickHud(const FBveFeatureState& State)
 // the BVE window. If BVE runs as
 // administrator and this application does not, Windows blocks the injection (UIPI) - run both
 // at the same level. Nothing here runs without -BveVR, and -BlVrController=0 turns it off.
-// Default mapping (BVE's default keys; one-handle unless -BlVrOneHandle=0). The triggers are
-// the main driving controls (phase 2.2): hold one and the notches keep coming, faster the
-// deeper it is pressed and the longer it is held - a handful of notches at once, as asked.
+// Every control has its own assignment (the user decides in the settings window whether two
+// controls do the same thing; nothing is shared by construction). Each assignment is a BVE
+// key, BoardCycle (the board cycle, like F11), Recenter (like F12) or None, from
+// -BlVrKey<Control>= (RightTrigger, LeftTrigger, RightGrip, LeftGrip, RightStickUp/Down/
+// Left/Right, LeftStickUp/Down/Left/Right, RightStickClick, LeftStickClick, ButtonA/B/X/Y,
+// Menu). The defaults reproduce the earlier shared mapping (BVE's default keys, one-handle
+// unless -BlVrOneHandle=0):
 //   right trigger (hold)  Z            power notch up, repeating (analog: depth = speed)
 //   left trigger (hold)   Q / .        brake notch up, repeating (one-/two-handle)
 //   right stick up/down   Z / A        power notch up / toward neutral, repeating
 //   left stick down/up    Q / A        brake notch up / toward neutral (one-handle)
 //                         . / ,        brake notch up / down (two-handle, -BlVrOneHandle=0)
+//   stick left/right, menu             None by default
 //   A (hold)              Enter        horn
 //   B (hold)              Space        ATS acknowledgement
 //   X / Y                 Up / Down    reverser forward / backward
 //   right/left stick click Delete/End  safety-system reset (as the vehicle defines them)
-//   left grip             (internal)   board cycle: cab panel -> instrument HUD -> hidden
-//   right grip            (internal)   recentre, like F12
-// The grips are assignable too: -BlVrKeyLeftGrip= / -BlVrKeyRightGrip= take BoardCycle,
-// Recenter, None, or a key name (then that key is tapped). All four triggers (the two index
-// triggers and the two grips) appear in the settings window's VR tab.
-// Holding a grip while a stick is over repeats at the fastest rate from the start.
+//   left grip             BoardCycle   cab panel -> instrument HUD -> hidden
+//   right grip            Recenter     recentre, like F12
+// Triggers and stick directions repeat while held (a key assignment taps again and again,
+// faster the deeper and longer; BoardCycle/Recenter fire once when the control goes over).
+// A/B hold their key down; the other buttons tap theirs. Holding a grip while a stick or
+// trigger is over repeats at the fastest rate from the start.
 // Repeat timing: -BlVrRepeatStart=<sec> (first interval, 0.20), -BlVrRepeatMin=<sec> (fastest,
 // 0.045), -BlVrRepeatAccel=<sec> (held time to reach the fastest, 0.9).
-// Each BVE key can be changed: -BlVrKeyPowerUp=Z -BlVrKeyPowerDown=A -BlVrKeyBrakeUp=Q
-// -BlVrKeyBrakeDown=A -BlVrKeyHorn=Enter -BlVrKeyAts=Space -BlVrKeyReverserF=Up
-// -BlVrKeyReverserB=Down -BlVrKeyReset1=Delete -BlVrKeyReset2=End (a letter/digit, or Enter,
-// Space, Comma, Period, Up, Down, Left, Right, Home, End, Delete, Backspace, F1-F12).
+// Key values: a letter/digit, or Enter, Space, Comma, Period, Up, Down, Left, Right, Home,
+// End, Delete, Backspace, Escape, Tab, F1-F12. The pre-2026-12-23 shared tokens
+// (-BlVrKeyPowerUp= and kin) are still read as the defaults of the controls they used to
+// drive, so an existing Args keeps its meaning; a per-control token wins over them.
+enum class EBindAction : int32 { None, Key, BoardCycle, Recenter };
+struct FBinding
+{
+	EBindAction Action = EBindAction::None;
+	WORD Vk = 0;
+	static FBinding Key(WORD InVk) { FBinding B; B.Action = EBindAction::Key; B.Vk = InVk; return B; }
+	static FBinding Of(EBindAction InAction) { FBinding B; B.Action = InAction; return B; }
+};
+// One entry per physical control, in the settings window's order.
+enum EControl : int32
+{
+	CtlRightTrigger, CtlLeftTrigger, CtlRightGrip, CtlLeftGrip,
+	CtlRightStickUp, CtlRightStickDown, CtlRightStickLeft, CtlRightStickRight,
+	CtlLeftStickUp, CtlLeftStickDown, CtlLeftStickLeft, CtlLeftStickRight,
+	CtlRightStickClick, CtlLeftStickClick,
+	CtlButtonA, CtlButtonB, CtlButtonX, CtlButtonY, CtlMenu,
+	CtlCount
+};
 struct FControllerKeys
 {
 	bool bEnabled = true;
 	bool bOneHandle = true;
-	WORD PowerUp = 'Z', PowerDown = 'A', BrakeUp = 'Q', BrakeDown = 'A';
-	WORD Horn = VK_RETURN, Ats = VK_SPACE;
-	WORD ReverserF = VK_UP, ReverserB = VK_DOWN;
-	WORD Reset1 = VK_DELETE, Reset2 = VK_END;
-	// The grips (the other two triggers): an internal action or a key, -BlVrKeyLeftGrip= /
-	// -BlVrKeyRightGrip= (BoardCycle / Recenter / None, or a key name as the others).
-	enum class EGripAction : int32 { BoardCycle, Recenter, None, Key };
-	EGripAction LeftGripAction = EGripAction::BoardCycle;
-	EGripAction RightGripAction = EGripAction::Recenter;
-	WORD LeftGripVk = 0, RightGripVk = 0;
+	FBinding Bind[CtlCount];
 	bool bParsed = false;
 };
 FControllerKeys ControllerKeys;
 bool bControllerSeen = false;
-double NextStickAt[2] = {0.0, 0.0};       // right, left stick: next notch repeat
-double StickHeldSince[2] = {0.0, 0.0};
-double NextTriggerAt[2] = {0.0, 0.0};     // right (power), left (brake) trigger
-double TriggerHeldSince[2] = {0.0, 0.0};
 float RepeatStart = 0.20f, RepeatMin = 0.045f, RepeatAccel = 0.9f;  // -BlVrRepeat...= (seconds)
-// A, B, X, Y, left grip, right grip, right stick click, left stick click
-bool bButtonWasDown[8] = {};
+// Analog controls (the two triggers and the eight stick directions) repeat while held.
+constexpr int32 AnalogCount = 10;
+double NextAnalogAt[AnalogCount] = {};
+double AnalogHeldSince[AnalogCount] = {};
+bool bAnalogWasOver[AnalogCount] = {};
+// Digital controls, in Buttons[] order: A, B, X, Y, left grip, right grip, right/left
+// stick click, menu.
+constexpr int32 ButtonCount = 9;
+bool bButtonWasDown[ButtonCount] = {};
 struct FPendingKeyUp { WORD Vk; double At; };
 TArray<FPendingKeyUp> PendingKeyUps;
 
@@ -729,18 +746,21 @@ WORD ParseVk(const TCHAR* Arg, WORD Default)
 	return Default;
 }
 
-void ParseGrip(const TCHAR* Arg, FControllerKeys::EGripAction& Action, WORD& Vk)
+// One control's assignment from -BlVrKey<Control>=: BoardCycle / Recenter / None, or a key
+// name as ParseVk takes. Absent or unrecognised keeps the default (which the legacy shared
+// tokens may already have set, see TickController).
+FBinding ParseBinding(const TCHAR* Arg, const FBinding& Default)
 {
 	FString Value;
 	if (!FParse::Value(FCommandLine::Get(), Arg, Value) || Value.IsEmpty())
 	{
-		return;
+		return Default;
 	}
-	if (Value.Equals(TEXT("BoardCycle"), ESearchCase::IgnoreCase)) { Action = FControllerKeys::EGripAction::BoardCycle; return; }
-	if (Value.Equals(TEXT("Recenter"), ESearchCase::IgnoreCase)) { Action = FControllerKeys::EGripAction::Recenter; return; }
-	if (Value.Equals(TEXT("None"), ESearchCase::IgnoreCase)) { Action = FControllerKeys::EGripAction::None; return; }
-	Vk = ParseVk(Arg, 0);
-	Action = Vk ? FControllerKeys::EGripAction::Key : FControllerKeys::EGripAction::None;
+	if (Value.Equals(TEXT("BoardCycle"), ESearchCase::IgnoreCase)) { return FBinding::Of(EBindAction::BoardCycle); }
+	if (Value.Equals(TEXT("Recenter"), ESearchCase::IgnoreCase)) { return FBinding::Of(EBindAction::Recenter); }
+	if (Value.Equals(TEXT("None"), ESearchCase::IgnoreCase)) { return FBinding::Of(EBindAction::None); }
+	const WORD Vk = ParseVk(Arg, 0);
+	return Vk ? FBinding::Key(Vk) : Default;
 }
 
 void SendKey(WORD Vk, bool bDown)
@@ -778,9 +798,11 @@ struct FControllerInput
 	bool bReady = false;
 	UInputAction* RightTrigger = nullptr;
 	UInputAction* LeftTrigger = nullptr;
+	UInputAction* RightStickX = nullptr;
 	UInputAction* RightStickY = nullptr;
+	UInputAction* LeftStickX = nullptr;
 	UInputAction* LeftStickY = nullptr;
-	UInputAction* Buttons[8] = {};  // A, B, X, Y, left grip, right grip, right/left stick click
+	UInputAction* Buttons[ButtonCount] = {};  // A, B, X, Y, left/right grip, stick clicks, menu
 };
 FControllerInput ControllerInput;
 
@@ -791,7 +813,9 @@ void RegisterControllerKeys()
 	static const struct { const TCHAR* Name; bool bAxis; } Keys[] = {
 		{TEXT("OculusTouch_Right_Trigger_Axis"), true},
 		{TEXT("OculusTouch_Left_Trigger_Axis"), true},
+		{TEXT("OculusTouch_Right_Thumbstick_X"), true},
 		{TEXT("OculusTouch_Right_Thumbstick_Y"), true},
+		{TEXT("OculusTouch_Left_Thumbstick_X"), true},
 		{TEXT("OculusTouch_Left_Thumbstick_Y"), true},
 		{TEXT("OculusTouch_Right_A_Click"), false},
 		{TEXT("OculusTouch_Right_B_Click"), false},
@@ -800,7 +824,8 @@ void RegisterControllerKeys()
 		{TEXT("OculusTouch_Left_Grip_Click"), false},
 		{TEXT("OculusTouch_Right_Grip_Click"), false},
 		{TEXT("OculusTouch_Right_Thumbstick_Click"), false},
-		{TEXT("OculusTouch_Left_Thumbstick_Click"), false}};
+		{TEXT("OculusTouch_Left_Thumbstick_Click"), false},
+		{TEXT("OculusTouch_Left_Menu_Click"), false}};
 	int32 Registered = 0;
 	for (const auto& K : Keys)
 	{
@@ -814,7 +839,7 @@ void RegisterControllerKeys()
 			++Registered;
 		}
 	}
-	UE_LOG(LogBveVr, Display, TEXT("vr: controller keys %s (%d of 12 registered here)"),
+	UE_LOG(LogBveVr, Display, TEXT("vr: controller keys %s (%d of 15 registered here)"),
 		Registered ? TEXT("registered with EKeys") : TEXT("already registered"), Registered);
 }
 
@@ -864,14 +889,17 @@ void SetupControllerInput(APlayerController* PC)
 	};
 	CI.RightTrigger = MakeAction(EInputActionValueType::Axis1D, TEXT("OculusTouch_Right_Trigger_Axis"));
 	CI.LeftTrigger = MakeAction(EInputActionValueType::Axis1D, TEXT("OculusTouch_Left_Trigger_Axis"));
+	CI.RightStickX = MakeAction(EInputActionValueType::Axis1D, TEXT("OculusTouch_Right_Thumbstick_X"));
 	CI.RightStickY = MakeAction(EInputActionValueType::Axis1D, TEXT("OculusTouch_Right_Thumbstick_Y"));
+	CI.LeftStickX = MakeAction(EInputActionValueType::Axis1D, TEXT("OculusTouch_Left_Thumbstick_X"));
 	CI.LeftStickY = MakeAction(EInputActionValueType::Axis1D, TEXT("OculusTouch_Left_Thumbstick_Y"));
-	static const TCHAR* ButtonKeys[8] = {
+	static const TCHAR* ButtonKeys[ButtonCount] = {
 		TEXT("OculusTouch_Right_A_Click"), TEXT("OculusTouch_Right_B_Click"),
 		TEXT("OculusTouch_Left_X_Click"), TEXT("OculusTouch_Left_Y_Click"),
 		TEXT("OculusTouch_Left_Grip_Click"), TEXT("OculusTouch_Right_Grip_Click"),
-		TEXT("OculusTouch_Right_Thumbstick_Click"), TEXT("OculusTouch_Left_Thumbstick_Click")};
-	for (int32 I = 0; I < 8; ++I)
+		TEXT("OculusTouch_Right_Thumbstick_Click"), TEXT("OculusTouch_Left_Thumbstick_Click"),
+		TEXT("OculusTouch_Left_Menu_Click")};
+	for (int32 I = 0; I < ButtonCount; ++I)
 	{
 		CI.Buttons[I] = MakeAction(EInputActionValueType::Boolean, ButtonKeys[I]);
 	}
@@ -893,18 +921,49 @@ void TickController(const FBveFeatureState& State)
 		FParse::Value(FCommandLine::Get(), TEXT("-BlVrOneHandle="), OneHandle);
 		K.bEnabled = On != 0;
 		K.bOneHandle = OneHandle != 0;
-		K.PowerUp = ParseVk(TEXT("-BlVrKeyPowerUp="), K.PowerUp);
-		K.PowerDown = ParseVk(TEXT("-BlVrKeyPowerDown="), K.PowerDown);
-		K.BrakeUp = ParseVk(TEXT("-BlVrKeyBrakeUp="), K.bOneHandle ? (WORD)'Q' : (WORD)VK_OEM_PERIOD);
-		K.BrakeDown = ParseVk(TEXT("-BlVrKeyBrakeDown="), K.bOneHandle ? (WORD)'A' : (WORD)VK_OEM_COMMA);
-		K.Horn = ParseVk(TEXT("-BlVrKeyHorn="), K.Horn);
-		K.Ats = ParseVk(TEXT("-BlVrKeyAts="), K.Ats);
-		K.ReverserF = ParseVk(TEXT("-BlVrKeyReverserF="), K.ReverserF);
-		K.ReverserB = ParseVk(TEXT("-BlVrKeyReverserB="), K.ReverserB);
-		K.Reset1 = ParseVk(TEXT("-BlVrKeyReset1="), K.Reset1);
-		K.Reset2 = ParseVk(TEXT("-BlVrKeyReset2="), K.Reset2);
-		ParseGrip(TEXT("-BlVrKeyLeftGrip="), K.LeftGripAction, K.LeftGripVk);
-		ParseGrip(TEXT("-BlVrKeyRightGrip="), K.RightGripAction, K.RightGripVk);
+		// Defaults, then the legacy shared tokens as the defaults of the controls they used
+		// to drive (an existing Args keeps its meaning), then each control's own token.
+		const WORD BrakeUpVk = K.bOneHandle ? (WORD)'Q' : (WORD)VK_OEM_PERIOD;
+		const WORD BrakeDownVk = K.bOneHandle ? (WORD)'A' : (WORD)VK_OEM_COMMA;
+		K.Bind[CtlRightTrigger] = FBinding::Key(ParseVk(TEXT("-BlVrKeyPowerUp="), (WORD)'Z'));
+		K.Bind[CtlRightStickUp] = K.Bind[CtlRightTrigger];
+		K.Bind[CtlRightStickDown] = FBinding::Key(ParseVk(TEXT("-BlVrKeyPowerDown="), (WORD)'A'));
+		K.Bind[CtlLeftTrigger] = FBinding::Key(ParseVk(TEXT("-BlVrKeyBrakeUp="), BrakeUpVk));
+		K.Bind[CtlLeftStickDown] = K.Bind[CtlLeftTrigger];
+		K.Bind[CtlLeftStickUp] = FBinding::Key(ParseVk(TEXT("-BlVrKeyBrakeDown="), BrakeDownVk));
+		K.Bind[CtlButtonA] = FBinding::Key(ParseVk(TEXT("-BlVrKeyHorn="), (WORD)VK_RETURN));
+		K.Bind[CtlButtonB] = FBinding::Key(ParseVk(TEXT("-BlVrKeyAts="), (WORD)VK_SPACE));
+		K.Bind[CtlButtonX] = FBinding::Key(ParseVk(TEXT("-BlVrKeyReverserF="), (WORD)VK_UP));
+		K.Bind[CtlButtonY] = FBinding::Key(ParseVk(TEXT("-BlVrKeyReverserB="), (WORD)VK_DOWN));
+		K.Bind[CtlRightStickClick] = FBinding::Key(ParseVk(TEXT("-BlVrKeyReset1="), (WORD)VK_DELETE));
+		K.Bind[CtlLeftStickClick] = FBinding::Key(ParseVk(TEXT("-BlVrKeyReset2="), (WORD)VK_END));
+		K.Bind[CtlLeftGrip] = FBinding::Of(EBindAction::BoardCycle);
+		K.Bind[CtlRightGrip] = FBinding::Of(EBindAction::Recenter);
+		// Right/left stick left/right and the menu start unassigned.
+		static const struct { int32 Ctl; const TCHAR* Arg; } Own[] = {
+			{CtlRightTrigger, TEXT("-BlVrKeyRightTrigger=")},
+			{CtlLeftTrigger, TEXT("-BlVrKeyLeftTrigger=")},
+			{CtlRightGrip, TEXT("-BlVrKeyRightGrip=")},
+			{CtlLeftGrip, TEXT("-BlVrKeyLeftGrip=")},
+			{CtlRightStickUp, TEXT("-BlVrKeyRightStickUp=")},
+			{CtlRightStickDown, TEXT("-BlVrKeyRightStickDown=")},
+			{CtlRightStickLeft, TEXT("-BlVrKeyRightStickLeft=")},
+			{CtlRightStickRight, TEXT("-BlVrKeyRightStickRight=")},
+			{CtlLeftStickUp, TEXT("-BlVrKeyLeftStickUp=")},
+			{CtlLeftStickDown, TEXT("-BlVrKeyLeftStickDown=")},
+			{CtlLeftStickLeft, TEXT("-BlVrKeyLeftStickLeft=")},
+			{CtlLeftStickRight, TEXT("-BlVrKeyLeftStickRight=")},
+			{CtlRightStickClick, TEXT("-BlVrKeyRightStickClick=")},
+			{CtlLeftStickClick, TEXT("-BlVrKeyLeftStickClick=")},
+			{CtlButtonA, TEXT("-BlVrKeyButtonA=")},
+			{CtlButtonB, TEXT("-BlVrKeyButtonB=")},
+			{CtlButtonX, TEXT("-BlVrKeyButtonX=")},
+			{CtlButtonY, TEXT("-BlVrKeyButtonY=")},
+			{CtlMenu, TEXT("-BlVrKeyMenu=")}};
+		for (const auto& O : Own)
+		{
+			K.Bind[O.Ctl] = ParseBinding(O.Arg, K.Bind[O.Ctl]);
+		}
 		FParse::Value(FCommandLine::Get(), TEXT("-BlVrRepeatStart="), RepeatStart);
 		FParse::Value(FCommandLine::Get(), TEXT("-BlVrRepeatMin="), RepeatMin);
 		FParse::Value(FCommandLine::Get(), TEXT("-BlVrRepeatAccel="), RepeatAccel);
@@ -938,7 +997,9 @@ void TickController(const FBveFeatureState& State)
 	}
 	// The OculusTouch_* EKeys names: the only form FOpenXRInput::SuggestBindingForKey
 	// binds (Profile_Hand_Identifier_Component; see the comment at TickController).
+	static const FKey KeyRightThumbstickX(TEXT("OculusTouch_Right_Thumbstick_X"));
 	static const FKey KeyRightThumbstickY(TEXT("OculusTouch_Right_Thumbstick_Y"));
+	static const FKey KeyLeftThumbstickX(TEXT("OculusTouch_Left_Thumbstick_X"));
 	static const FKey KeyLeftThumbstickY(TEXT("OculusTouch_Left_Thumbstick_Y"));
 	static const FKey KeyRightTriggerAxis(TEXT("OculusTouch_Right_Trigger_Axis"));
 	static const FKey KeyLeftTriggerAxis(TEXT("OculusTouch_Left_Trigger_Axis"));
@@ -950,37 +1011,42 @@ void TickController(const FBveFeatureState& State)
 	static const FKey KeyRightGrip(TEXT("OculusTouch_Right_Grip_Click"));
 	static const FKey KeyRightThumbstick(TEXT("OculusTouch_Right_Thumbstick_Click"));
 	static const FKey KeyLeftThumbstick(TEXT("OculusTouch_Left_Thumbstick_Click"));
-	const float RightY = PC->GetInputAnalogKeyState(KeyRightThumbstickY);
-	const float LeftY = PC->GetInputAnalogKeyState(KeyLeftThumbstickY);
-	const float TriggerAxis[2] = {
+	static const FKey KeyMenu(TEXT("OculusTouch_Left_Menu_Click"));
+	float RightX = PC->GetInputAnalogKeyState(KeyRightThumbstickX);
+	float RightY = PC->GetInputAnalogKeyState(KeyRightThumbstickY);
+	float LeftX = PC->GetInputAnalogKeyState(KeyLeftThumbstickX);
+	float LeftY = PC->GetInputAnalogKeyState(KeyLeftThumbstickY);
+	float TriggerAxis[2] = {
 		PC->GetInputAnalogKeyState(KeyRightTriggerAxis),
 		PC->GetInputAnalogKeyState(KeyLeftTriggerAxis)};
-	bool Buttons[8] = {
-		PC->IsInputKeyDown(KeyRightFace1),   // A: horn (hold)
-		PC->IsInputKeyDown(KeyRightFace2),   // B: ATS (hold)
-		PC->IsInputKeyDown(KeyLeftFace1),    // X: reverser forward
-		PC->IsInputKeyDown(KeyLeftFace2),    // Y: reverser backward
+	bool Buttons[ButtonCount] = {
+		PC->IsInputKeyDown(KeyRightFace1),   // A
+		PC->IsInputKeyDown(KeyRightFace2),   // B
+		PC->IsInputKeyDown(KeyLeftFace1),    // X
+		PC->IsInputKeyDown(KeyLeftFace2),    // Y
 		PC->IsInputKeyDown(KeyLeftGrip),
 		PC->IsInputKeyDown(KeyRightGrip),
-		PC->IsInputKeyDown(KeyRightThumbstick),    // click: reset 1
-		PC->IsInputKeyDown(KeyLeftThumbstick)};    // click: reset 2
+		PC->IsInputKeyDown(KeyRightThumbstick),
+		PC->IsInputKeyDown(KeyLeftThumbstick),
+		PC->IsInputKeyDown(KeyMenu)};
 	// Merge the Enhanced Input reading (the primary source; plain polling above is the
 	// fallback): whichever source sees a control wins.
 	SetupControllerInput(PC);
-	float MergedRightY = RightY, MergedLeftY = LeftY;
-	float MergedTrigger[2] = {TriggerAxis[0], TriggerAxis[1]};
 	if (ControllerInput.bReady)
 	{
 		if (UEnhancedPlayerInput* Enhanced = Cast<UEnhancedPlayerInput>(PC->PlayerInput))
 		{
 			auto Axis = [&](UInputAction* Action) { return Enhanced->GetActionValue(Action).Get<float>(); };
-			const float EiRightY = Axis(ControllerInput.RightStickY);
-			const float EiLeftY = Axis(ControllerInput.LeftStickY);
-			if (FMath::Abs(EiRightY) > FMath::Abs(MergedRightY)) { MergedRightY = EiRightY; }
-			if (FMath::Abs(EiLeftY) > FMath::Abs(MergedLeftY)) { MergedLeftY = EiLeftY; }
-			MergedTrigger[0] = FMath::Max(MergedTrigger[0], Axis(ControllerInput.RightTrigger));
-			MergedTrigger[1] = FMath::Max(MergedTrigger[1], Axis(ControllerInput.LeftTrigger));
-			for (int32 I = 0; I < 8; ++I)
+			auto Merge = [](float Polled, float EnhancedValue) {
+				return FMath::Abs(EnhancedValue) > FMath::Abs(Polled) ? EnhancedValue : Polled;
+			};
+			RightX = Merge(RightX, Axis(ControllerInput.RightStickX));
+			RightY = Merge(RightY, Axis(ControllerInput.RightStickY));
+			LeftX = Merge(LeftX, Axis(ControllerInput.LeftStickX));
+			LeftY = Merge(LeftY, Axis(ControllerInput.LeftStickY));
+			TriggerAxis[0] = FMath::Max(TriggerAxis[0], Axis(ControllerInput.RightTrigger));
+			TriggerAxis[1] = FMath::Max(TriggerAxis[1], Axis(ControllerInput.LeftTrigger));
+			for (int32 I = 0; I < ButtonCount; ++I)
 			{
 				Buttons[I] = Buttons[I] || Enhanced->GetActionValue(ControllerInput.Buttons[I]).Get<bool>();
 			}
@@ -1003,20 +1069,24 @@ void TickController(const FBveFeatureState& State)
 			static const FKey KeyRightGripAxis(TEXT("OculusTouch_Right_Grip_Axis"));
 			static const FKey KeyLeftGripAxis(TEXT("OculusTouch_Left_Grip_Axis"));
 			UE_LOG(LogBveVr, Display,
-				TEXT("vr: controller debug R trig %.2f L trig %.2f R grip %.2f L grip %.2f R stickY %.2f L stickY %.2f A %d B %d X %d Y %d"),
-				MergedTrigger[0], MergedTrigger[1],
+				TEXT("vr: controller debug R trig %.2f L trig %.2f R grip %.2f L grip %.2f R stick %.2f,%.2f L stick %.2f,%.2f A %d B %d X %d Y %d menu %d"),
+				TriggerAxis[0], TriggerAxis[1],
 				PC->GetInputAnalogKeyState(KeyRightGripAxis), PC->GetInputAnalogKeyState(KeyLeftGripAxis),
-				MergedRightY, MergedLeftY,
-				Buttons[0] ? 1 : 0, Buttons[1] ? 1 : 0, Buttons[2] ? 1 : 0, Buttons[3] ? 1 : 0);
+				RightX, RightY, LeftX, LeftY,
+				Buttons[0] ? 1 : 0, Buttons[1] ? 1 : 0, Buttons[2] ? 1 : 0, Buttons[3] ? 1 : 0,
+				Buttons[8] ? 1 : 0);
 		}
 	}
+	bool bAnyButton = false;
+	for (int32 I = 0; I < ButtonCount; ++I) { bAnyButton = bAnyButton || Buttons[I]; }
 	if (!bControllerSeen &&
-		(FMath::Abs(MergedRightY) > 0.1f || FMath::Abs(MergedLeftY) > 0.1f || MergedTrigger[0] > 0.1f || MergedTrigger[1] > 0.1f ||
-			Buttons[0] || Buttons[1] || Buttons[2] || Buttons[3] || Buttons[4] || Buttons[5] || Buttons[6] || Buttons[7]))
+		(FMath::Abs(RightX) > 0.1f || FMath::Abs(RightY) > 0.1f ||
+			FMath::Abs(LeftX) > 0.1f || FMath::Abs(LeftY) > 0.1f ||
+			TriggerAxis[0] > 0.1f || TriggerAxis[1] > 0.1f || bAnyButton))
 	{
 		bControllerSeen = true;
 		UE_LOG(LogBveVr, Display, TEXT("vr: controller input received (right trigger %.2f, left trigger %.2f, right stick Y %.2f, left stick Y %.2f)"),
-			MergedTrigger[0], MergedTrigger[1], MergedRightY, MergedLeftY);
+			TriggerAxis[0], TriggerAxis[1], RightY, LeftY);
 	}
 	if (!bControllerSeen)
 	{
@@ -1030,9 +1100,9 @@ void TickController(const FBveFeatureState& State)
 			--WaitingLogsLeft;
 			NextWaitingLogAt = Now + 15.0;
 			int32 ButtonMask = 0;
-			for (int32 I = 0; I < 8; ++I) { if (Buttons[I]) { ButtonMask |= 1 << I; } }
-			UE_LOG(LogBveVr, Display, TEXT("vr: controller input not received yet (right trigger %.2f, left trigger %.2f, right stick Y %.2f, left stick Y %.2f, buttons 0x%02x, enhanced input %s, HMD %s connected=%s; is the headset worn, the controllers awake and Link connected?)"),
-				MergedTrigger[0], MergedTrigger[1], MergedRightY, MergedLeftY, ButtonMask,
+			for (int32 I = 0; I < ButtonCount; ++I) { if (Buttons[I]) { ButtonMask |= 1 << I; } }
+			UE_LOG(LogBveVr, Display, TEXT("vr: controller input not received yet (right trigger %.2f, left trigger %.2f, right stick Y %.2f, left stick Y %.2f, buttons 0x%03x, enhanced input %s, HMD %s connected=%s; is the headset worn, the controllers awake and Link connected?)"),
+				TriggerAxis[0], TriggerAxis[1], RightY, LeftY, ButtonMask,
 				ControllerInput.bReady ? TEXT("ready") : TEXT("not ready"),
 				*UHeadMountedDisplayFunctionLibrary::GetHMDDeviceName().ToString(),
 				UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayConnected() ? TEXT("yes") : TEXT("no"));
@@ -1048,86 +1118,93 @@ void TickController(const FBveFeatureState& State)
 		Interval *= FMath::Lerp(1.6f, 0.55f, FMath::Clamp(Depth, 0.f, 1.f));
 		return double(bGripBoost ? RepeatMin : FMath::Max(Interval, RepeatMin));
 	};
-	// Triggers, the main driving controls: hold for notch after notch (right = power, left =
-	// brake). One notch at once past the dead zone, then repeats, faster the deeper and longer.
-	const WORD TriggerVk[2] = {K.PowerUp, K.BrakeUp};
-	for (int32 Side = 0; Side < 2; ++Side)
-	{
-		const float Axis = MergedTrigger[Side];
-		if (Axis < 0.25f)
-		{
-			NextTriggerAt[Side] = 0.0;
-			TriggerHeldSince[Side] = 0.0;
-			continue;
-		}
-		if (TriggerHeldSince[Side] == 0.0)
-		{
-			TriggerHeldSince[Side] = Now;
-		}
-		if (Now >= NextTriggerAt[Side])
-		{
-			TapKey(TriggerVk[Side]);
-			NextTriggerAt[Side] = Now + RepeatInterval(TriggerHeldSince[Side], (Axis - 0.25f) / 0.75f);
-		}
-	}
-	// Sticks: the same repeating, both ways (toward neutral included).
-	const float StickY[2] = {MergedRightY, MergedLeftY};
-	const WORD StickUp[2] = {K.PowerUp, K.BrakeDown};
-	const WORD StickDown[2] = {K.PowerDown, K.BrakeUp};
-	for (int32 Side = 0; Side < 2; ++Side)
-	{
-		const float Y = StickY[Side];
-		if (FMath::Abs(Y) < 0.55f)
-		{
-			NextStickAt[Side] = 0.0;
-			StickHeldSince[Side] = 0.0;
-			continue;
-		}
-		if (StickHeldSince[Side] == 0.0)
-		{
-			StickHeldSince[Side] = Now;
-		}
-		if (Now >= NextStickAt[Side])
-		{
-			TapKey(Y > 0.f ? StickUp[Side] : StickDown[Side]);
-			NextStickAt[Side] = Now + RepeatInterval(StickHeldSince[Side], (FMath::Abs(Y) - 0.55f) / 0.45f);
-		}
-	}
-	// Buttons: A/B hold their key (horn / ATS), X/Y and the stick clicks tap on the press edge.
-	if (Buttons[0] != bButtonWasDown[0])
-	{
-		SendKey(K.Horn, Buttons[0]);
-	}
-	if (Buttons[1] != bButtonWasDown[1])
-	{
-		SendKey(K.Ats, Buttons[1]);
-	}
-	const WORD TapVk[4] = {K.ReverserF, K.ReverserB, K.Reset1, K.Reset2};
-	for (int32 I = 0; I < 4; ++I)
-	{
-		if (Buttons[2 + I] && !bButtonWasDown[2 + I])
-		{
-			TapKey(TapVk[I]);
-		}
-	}
-	auto GripPressed = [&](FControllerKeys::EGripAction Action, WORD Vk, const TCHAR* Why) {
-		switch (Action)
-		{
-		case FControllerKeys::EGripAction::BoardCycle: TogglePanel(Why); break;
-		case FControllerKeys::EGripAction::Recenter: Recenter(Why); break;
-		case FControllerKeys::EGripAction::Key: TapKey(Vk); break;
-		case FControllerKeys::EGripAction::None: break;
-		}
+	auto FireInternal = [](const FBinding& Bind, const TCHAR* Why) {
+		if (Bind.Action == EBindAction::BoardCycle) { TogglePanel(Why); }
+		else if (Bind.Action == EBindAction::Recenter) { Recenter(Why); }
 	};
-	if (Buttons[4] && !bButtonWasDown[4])
+	// Analog controls: the triggers and the eight stick directions, each with its own
+	// assignment. A key repeats while held (one at once past the dead zone, then faster the
+	// deeper and longer); BoardCycle/Recenter fire once when the control goes over.
+	struct FAnalog { int32 Ctl; float Value; float Threshold; const TCHAR* Why; };
+	const FAnalog Analogs[AnalogCount] = {
+		{CtlRightTrigger, TriggerAxis[0], 0.25f, TEXT("right trigger")},
+		{CtlLeftTrigger, TriggerAxis[1], 0.25f, TEXT("left trigger")},
+		{CtlRightStickUp, FMath::Max(RightY, 0.f), 0.55f, TEXT("right stick up")},
+		{CtlRightStickDown, FMath::Max(-RightY, 0.f), 0.55f, TEXT("right stick down")},
+		{CtlRightStickLeft, FMath::Max(-RightX, 0.f), 0.55f, TEXT("right stick left")},
+		{CtlRightStickRight, FMath::Max(RightX, 0.f), 0.55f, TEXT("right stick right")},
+		{CtlLeftStickUp, FMath::Max(LeftY, 0.f), 0.55f, TEXT("left stick up")},
+		{CtlLeftStickDown, FMath::Max(-LeftY, 0.f), 0.55f, TEXT("left stick down")},
+		{CtlLeftStickLeft, FMath::Max(-LeftX, 0.f), 0.55f, TEXT("left stick left")},
+		{CtlLeftStickRight, FMath::Max(LeftX, 0.f), 0.55f, TEXT("left stick right")}};
+	for (int32 I = 0; I < AnalogCount; ++I)
 	{
-		GripPressed(K.LeftGripAction, K.LeftGripVk, TEXT("left grip"));
+		const FAnalog& A = Analogs[I];
+		const FBinding& Bind = K.Bind[A.Ctl];
+		const bool bOver = A.Value >= A.Threshold;
+		if (!bOver)
+		{
+			NextAnalogAt[I] = 0.0;
+			AnalogHeldSince[I] = 0.0;
+			bAnalogWasOver[I] = false;
+			continue;
+		}
+		if (AnalogHeldSince[I] == 0.0)
+		{
+			AnalogHeldSince[I] = Now;
+		}
+		if (Bind.Action == EBindAction::Key)
+		{
+			if (Now >= NextAnalogAt[I])
+			{
+				TapKey(Bind.Vk);
+				NextAnalogAt[I] = Now + RepeatInterval(AnalogHeldSince[I],
+					(A.Value - A.Threshold) / (1.f - A.Threshold));
+			}
+		}
+		else if (!bAnalogWasOver[I])
+		{
+			FireInternal(Bind, A.Why);
+		}
+		bAnalogWasOver[I] = true;
 	}
-	if (Buttons[5] && !bButtonWasDown[5])
+	// Buttons, each with its own assignment: A/B hold their key down while pressed (horn /
+	// ATS by default); the others tap theirs on the press edge. BoardCycle/Recenter fire on
+	// the press edge either way.
+	static const struct { int32 Ctl; bool bHold; const TCHAR* Why; } ButtonMap[ButtonCount] = {
+		{CtlButtonA, true, TEXT("A")},
+		{CtlButtonB, true, TEXT("B")},
+		{CtlButtonX, false, TEXT("X")},
+		{CtlButtonY, false, TEXT("Y")},
+		{CtlLeftGrip, false, TEXT("left grip")},
+		{CtlRightGrip, false, TEXT("right grip")},
+		{CtlRightStickClick, false, TEXT("right stick click")},
+		{CtlLeftStickClick, false, TEXT("left stick click")},
+		{CtlMenu, false, TEXT("menu")}};
+	for (int32 I = 0; I < ButtonCount; ++I)
 	{
-		GripPressed(K.RightGripAction, K.RightGripVk, TEXT("right grip"));
+		const FBinding& Bind = K.Bind[ButtonMap[I].Ctl];
+		if (Buttons[I] == bButtonWasDown[I])
+		{
+			continue;
+		}
+		if (Bind.Action == EBindAction::Key)
+		{
+			if (ButtonMap[I].bHold)
+			{
+				SendKey(Bind.Vk, Buttons[I]);
+			}
+			else if (Buttons[I])
+			{
+				TapKey(Bind.Vk);
+			}
+		}
+		else if (Buttons[I])
+		{
+			FireInternal(Bind, ButtonMap[I].Why);
+		}
 	}
-	for (int32 I = 0; I < 8; ++I)
+	for (int32 I = 0; I < ButtonCount; ++I)
 	{
 		bButtonWasDown[I] = Buttons[I];
 	}

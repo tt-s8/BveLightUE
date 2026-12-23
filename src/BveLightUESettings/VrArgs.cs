@@ -57,8 +57,30 @@ namespace BveLightUESettings
             return string.Join(" ", tokens.ToArray());
         }
 
-        // The value of "-Name=value" in Args, or null when the token is not there.
-        public static string Read(string name)
+        // The controller assignments used to be shared tokens (-BlVrKeyPowerUp drove both
+        // the right trigger and right stick up). Each control has its own token now; a
+        // per-control token that is not there yet reads through to the shared token it came
+        // from, so an existing Args shows (and keeps) its meaning in the VR tab. The
+        // defaults are the one-handle ones the VR tab shows; they are only written out
+        // explicitly when a row is put back to its default while a shared token remains
+        // (taking the token out would let the shared value back in).
+        private static readonly string[,] LegacyBindings =
+        {
+            { "-BlVrKeyRightTrigger", "-BlVrKeyPowerUp", "Z" },
+            { "-BlVrKeyRightStickUp", "-BlVrKeyPowerUp", "Z" },
+            { "-BlVrKeyRightStickDown", "-BlVrKeyPowerDown", "A" },
+            { "-BlVrKeyLeftTrigger", "-BlVrKeyBrakeUp", "Q" },
+            { "-BlVrKeyLeftStickDown", "-BlVrKeyBrakeUp", "Q" },
+            { "-BlVrKeyLeftStickUp", "-BlVrKeyBrakeDown", "A" },
+            { "-BlVrKeyButtonA", "-BlVrKeyHorn", "Enter" },
+            { "-BlVrKeyButtonB", "-BlVrKeyAts", "Space" },
+            { "-BlVrKeyButtonX", "-BlVrKeyReverserF", "Up" },
+            { "-BlVrKeyButtonY", "-BlVrKeyReverserB", "Down" },
+            { "-BlVrKeyRightStickClick", "-BlVrKeyReset1", "Delete" },
+            { "-BlVrKeyLeftStickClick", "-BlVrKeyReset2", "End" },
+        };
+
+        private static string ReadToken(string name)
         {
             foreach (string t in Tokenize(Current()))
                 if (Is(t, name))
@@ -69,10 +91,27 @@ namespace BveLightUESettings
             return null;
         }
 
+        // The value of "-Name=value" in Args, or null when the token is not there (with the
+        // legacy shared-token read-through above for the controller assignments).
+        public static string Read(string name)
+        {
+            string value = ReadToken(name);
+            if (value != null) return value;
+            for (int i = 0; i < LegacyBindings.GetLength(0); i++)
+                if (string.Equals(LegacyBindings[i, 0], name, StringComparison.OrdinalIgnoreCase))
+                    return ReadToken(LegacyBindings[i, 1]);
+            return null;
+        }
+
         // Sets "-Name=value", replacing the token where it stands (appended when it is new);
         // value null takes the token out (the default needs no token).
         public static void Write(string name, string value)
         {
+            if (value == null)
+                for (int i = 0; i < LegacyBindings.GetLength(0); i++)
+                    if (string.Equals(LegacyBindings[i, 0], name, StringComparison.OrdinalIgnoreCase)
+                        && ReadToken(LegacyBindings[i, 1]) != null)
+                        value = LegacyBindings[i, 2];  // explicit default, see above
             List<string> tokens = Tokenize(Current());
             bool done = false;
             for (int i = tokens.Count - 1; i >= 0; i--)
