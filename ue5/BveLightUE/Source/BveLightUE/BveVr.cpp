@@ -544,7 +544,16 @@ void RedrawHud(UObject* /*WorldContext*/)
 			DEFAULT_PITCH | FF_DONTCARE, L"Yu Gothic UI");
 		HGDIOBJ OldFont = SelectObject(Dc, Font);
 		SetTextColor(Dc, RGB(0, 0, 0));
-		TextOutW(Dc, X + 2, Y + 2, *Line, Line.Len());
+		for (int32 Dx = -3; Dx <= 3; Dx += 3)
+		{
+			for (int32 Dy = -3; Dy <= 3; Dy += 3)
+			{
+				if (Dx || Dy)
+				{
+					TextOutW(Dc, X + Dx, Y + Dy, *Line, Line.Len());
+				}
+			}
+		}
 		SetTextColor(Dc, Colour);
 		TextOutW(Dc, X, Y, *Line, Line.Len());
 		SelectObject(Dc, OldFont);
@@ -639,12 +648,12 @@ void RedrawHud(UObject* /*WorldContext*/)
 	FMemory::Memcpy(Pixels.GetData(), Bits, Pixels.Num());
 	// Alpha for the translucent board material (premultiplied colour, alpha = coverage,
 	// as the panel picture): the ground stays see-through (-BlVrHudAlpha=, 0..1, default
-	// 0.35), the letters solid. Coverage is read back from how far each pixel's colour
+	// 0.12 - barely there, so the view stays clear), the letters solid. Coverage is read back from how far each pixel's colour
 	// stands from the ground colour GDI filled, which the anti-aliased edges blend into.
 	static float HudAlpha = -1.f;
 	if (HudAlpha < 0.f)
 	{
-		HudAlpha = 0.35f;
+		HudAlpha = 0.12f;
 		FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudAlpha="), HudAlpha);
 		HudAlpha = FMath::Clamp(HudAlpha, 0.f, 1.f);
 	}
@@ -681,7 +690,7 @@ void SetupHud(FBveFeatureState& State)
 	{
 		return;
 	}
-	float Distance = 65.f, Width = 62.f, Drop = 16.f, Tilt = 12.f;
+	float Distance = 65.f, Width = 62.f, Drop = 24.f, Tilt = 12.f;  // low in the view, out of the way
 	FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudDist="), Distance);
 	FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudWidth="), Width);
 	FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudDrop="), Drop);

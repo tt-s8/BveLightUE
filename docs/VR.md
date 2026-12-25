@@ -161,7 +161,7 @@ Args=-BveVR -vr -BlVrPanelDist=70 -BlVrPanelWidth=100 -BlVrPanelDrop=12 -BlVrPan
 頭の動きに追従し、視界の固定位置（正面やや下）に出ます。頭を回しても視界の中で
 位置は変わりません。
 
-- `-BlVrHudDist`（既定 65）/ `-BlVrHudWidth`（既定 62）/ `-BlVrHudDrop`（既定 16）/
+- `-BlVrHudDist`（既定 65）/ `-BlVrHudWidth`（既定 62）/ `-BlVrHudDrop`（既定 24）/
   `-BlVrHudTilt`（既定 12）: 計器 HUD の板の距離・幅・下げ量・傾き（cm / 度）。
   視界固定のときは頭からの距離・視線より下げる量として読み替えます
 - `-BlVrHudHeadLocked=0`: 視界固定をやめて、運転台パネルと同じく眼点の前に固定します
@@ -170,7 +170,9 @@ Args=-BveVR -vr -BlVrPanelDist=70 -BlVrPanelWidth=100 -BlVrPanelDrop=12 -BlVrPan
 - 計器 HUD は半透明の板に大きく表示します: 左下に現在速度（制限超過で赤）、その上に
   制限速度と次の制限、右下に停止位置までの距離と到着時刻までの秒数、上部に現在時刻と
   次駅・着発時刻・その次の駅。背景は透けて景色が見え、文字だけが濃く出ます
-- `-BlVrHudAlpha`（既定 0.35）: 計器 HUD の背景の濃さ（0 で背景なし、1 で不透明）
+- `-BlVrHudAlpha`（既定 0.12）: 計器 HUD の背景の濃さ（0 で背景なし、1 で不透明）。
+  既定では背景はごく薄く、文字と影だけで読める形です。板も視界中央を避けて下寄り
+  （既定の下げ量 24cm）に置きます
 - `-BlVrHudTest=1`: テスト描画（白い矩形と HUD TEST）を出す（既定は出ません）
 
 車両によってパネルの見え方が違うので、計器が読みやすい位置に合わせてください。
