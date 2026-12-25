@@ -93,7 +93,7 @@ FString LearnLast;              // the last assignment made, shown on the board
 UStaticMeshComponent* HudBoard = nullptr;
 UStaticMesh* BoardMesh = nullptr;          // the 1x1 quad both boards share (SetupPanel makes it)
 UMaterialInterface* BoardParent = nullptr; // M_Bve_Unlit_Translucent_2S
-UTextureRenderTarget2D* HudTarget = nullptr;
+UTexture2D* HudTexture = nullptr;  // GDI-drawn HUD picture (DrawHudGdi below)
 FString HudText;                 // what the HUD board shows now (rebuilt at 10 Hz in TickHud)
 double HudNextTextAt = 0.0;
 
@@ -466,22 +466,110 @@ void UBveVrHudCanvas::OnHudUpdate(UCanvas* Canvas, int32 Width, int32 Height)
 
 namespace
 {
-// Draw HudText into the HUD render target now (see SetupHud for why this path).
-void RedrawHud(UObject* WorldContext)
+// Draw HudText into the HUD texture with Win32 GDI and upload it.
+//
+// Why not UCanvas/FCanvasTextItem (tried first, both through a UCanvasRenderTarget2D
+// delegate and through BeginDrawCanvasToRenderTarget): on the real machine the board
+// showed the clear colour and a white test rectangle, but no letters at all - not the
+// instrument lines, not big black "HUD TEST" on the white rectangle, with either the
+// Japanese system font or the engine default font, while the font measured fine and
+// Roboto loaded. Tiles (untextured) reached the board; text (Slate font atlas quads)
+// did not: the glyph atlas is only uploaded when Slate draws, which this unattended
+// mirror-window app evidently does not do for it. GDI text into a DIB section has no
+// such dependency, draws Japanese with the system fonts, and the upload below is the
+// standard transient-texture path, so the letters are on the board by construction.
+void RedrawHud(UObject* /*WorldContext*/)
 {
-	if (!HudTarget || !WorldContext)
+	if (!HudTexture)
 	{
 		return;
 	}
-	UCanvas* Canvas = nullptr;
-	FVector2D Size;
-	FDrawToRenderTargetContext Context;
-	UKismetRenderingLibrary::BeginDrawCanvasToRenderTarget(WorldContext, HudTarget, Canvas, Size, Context);
-	if (Canvas)
+	static TArray<uint8> Pixels;  // BGRA, kept alive for the async upload below
+	Pixels.SetNumUninitialized(kHudTexW * kHudTexH * 4);
+	BITMAPINFO Info = {};
+	Info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+	Info.bmiHeader.biWidth = kHudTexW;
+	Info.bmiHeader.biHeight = -kHudTexH;  // top-down
+	Info.bmiHeader.biPlanes = 1;
+	Info.bmiHeader.biBitCount = 32;
+	Info.bmiHeader.biCompression = BI_RGB;
+	void* Bits = nullptr;
+	HDC Dc = CreateCompatibleDC(nullptr);
+	HBITMAP Bitmap = CreateDIBSection(Dc, &Info, DIB_RGB_COLORS, &Bits, nullptr, 0);
+	if (!Dc || !Bitmap || !Bits)
 	{
-		DrawHud(Canvas, int32(Size.X), int32(Size.Y));
+		static bool bWarned = false;
+		if (!bWarned)
+		{
+			bWarned = true;
+			UE_LOG(LogBveVr, Warning, TEXT("vr: HUD GDI surface could not be made (error %lu)"), GetLastError());
+		}
+		if (Bitmap) { DeleteObject(Bitmap); }
+		if (Dc) { DeleteDC(Dc); }
+		return;
 	}
-	UKismetRenderingLibrary::EndDrawCanvasToRenderTarget(WorldContext, Context);
+	HGDIOBJ OldBitmap = SelectObject(Dc, Bitmap);
+	// Dark ground, the old clear colour.
+	HBRUSH Ground = CreateSolidBrush(RGB(5, 8, 13));
+	RECT All = {0, 0, kHudTexW, kHudTexH};
+	FillRect(Dc, &All, Ground);
+	DeleteObject(Ground);
+	SetBkMode(Dc, TRANSPARENT);
+	auto DrawLine = [&](const FString& Line, int32 X, int32 Y, int32 Size, COLORREF Colour, bool bBold)
+	{
+		HFONT Font = CreateFontW(-Size, 0, 0, 0, bBold ? FW_BOLD : FW_NORMAL, FALSE, FALSE, FALSE,
+			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+			DEFAULT_PITCH | FF_DONTCARE, L"Yu Gothic UI");
+		HGDIOBJ OldFont = SelectObject(Dc, Font);
+		SetTextColor(Dc, RGB(0, 0, 0));
+		TextOutW(Dc, X + 2, Y + 2, *Line, Line.Len());
+		SetTextColor(Dc, Colour);
+		TextOutW(Dc, X, Y, *Line, Line.Len());
+		SelectObject(Dc, OldFont);
+		DeleteObject(Font);
+	};
+	static int32 HudTest = -1;
+	if (HudTest < 0)
+	{
+		HudTest = 1;
+		FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudTest="), HudTest);
+	}
+	if (HudTest)
+	{
+		HBRUSH White = CreateSolidBrush(RGB(255, 255, 255));
+		RECT TestRect = {40, kHudTexH - 220, 40 + 760, kHudTexH - 220 + 180};
+		FillRect(Dc, &TestRect, White);
+		DeleteObject(White);
+		DrawLine(TEXT("HUD TEST"), 70, kHudTexH - 195, 110, RGB(0, 0, 0), true);
+	}
+	TArray<FString> Lines;
+	HudText.ParseIntoArrayLines(Lines);
+	int32 Y = 28;
+	for (int32 I = 0; I < Lines.Num(); ++I)
+	{
+		const int32 Size = I == 0 ? 92 : 44;  // the speed first and largest
+		DrawLine(Lines[I], 40, Y, Size,
+			I == 0 ? RGB(255, 255, 255) : RGB(217, 235, 255), I == 0);
+		Y += int32(Size * 1.45f);
+	}
+	GdiFlush();
+	FMemory::Memcpy(Pixels.GetData(), Bits, Pixels.Num());
+	for (int32 I = 3; I < Pixels.Num(); I += 4)
+	{
+		Pixels[I] = 255;  // GDI leaves alpha at 0; the board material is opaque but be exact
+	}
+	SelectObject(Dc, OldBitmap);
+	DeleteObject(Bitmap);
+	DeleteDC(Dc);
+	static bool bDrewOnce = false;
+	if (!bDrewOnce)
+	{
+		bDrewOnce = true;
+		UE_LOG(LogBveVr, Display, TEXT("vr: instrument HUD drawn with GDI (%dx%d, %d lines)"),
+			kHudTexW, kHudTexH, Lines.Num());
+	}
+	FUpdateTextureRegion2D Region(0, 0, 0, 0, kHudTexW, kHudTexH);
+	HudTexture->UpdateTextureRegions(0, 1, &Region, kHudTexW * 4, 4, Pixels.GetData());
 }
 
 void SetupHud(FBveFeatureState& State)
@@ -501,18 +589,17 @@ void SetupHud(FBveFeatureState& State)
 	FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudHeadLocked="), HeadLocked);
 	Distance = FMath::Clamp(Distance, 20.f, 300.f);
 	Width = FMath::Clamp(Width, 20.f, 300.f);
-	// A plain render target drawn through BeginDrawCanvasToRenderTarget (RedrawHud below),
-	// not a UCanvasRenderTarget2D: on the real machine the board showed the clear colour
-	// and no text while the delegate reported draws and the font measured fine, i.e. the
-	// canvas render target's update path never reached the texture the material samples.
-	// Begin/EndDrawCanvasToRenderTarget is the direct path (the same one the engine's own
-	// canvas-to-texture examples use) and leaves nothing between the draw and the board.
-	HudTarget = NewObject<UTextureRenderTarget2D>(State.Owner);
-	HudTarget->RenderTargetFormat = RTF_RGBA8;
-	HudTarget->ClearColor = FLinearColor(0.02f, 0.03f, 0.05f, 1.f);  // the opaque dark ground
-	HudTarget->bAutoGenerateMips = false;
-	HudTarget->InitAutoFormat(kHudTexW, kHudTexH);
-	HudTarget->UpdateResourceImmediate(true);
+	// A transient texture filled by GDI (RedrawHud above explains why canvas text
+	// never reached the board on the real machine).
+	HudTexture = UTexture2D::CreateTransient(kHudTexW, kHudTexH, PF_B8G8R8A8);
+	if (!HudTexture)
+	{
+		UE_LOG(LogBveVr, Warning, TEXT("vr: HUD texture could not be made - no instrument HUD board"));
+		return;
+	}
+	HudTexture->SRGB = true;
+	HudTexture->Filter = TF_Bilinear;
+	HudTexture->UpdateResource();
 	HudText = TEXT("-- km/h\n速度・位置を取得できません\n(ATSプラグインなし?)");  // shown until TickHud has numbers
 	UMaterialInterface* HudParentMaterial = LoadObject<UMaterialInterface>(nullptr,
 		TEXT("/Game/BVE/Materials/M_Bve_Unlit_Opaque_2S.M_Bve_Unlit_Opaque_2S"));
@@ -523,7 +610,7 @@ void SetupHud(FBveFeatureState& State)
 	}
 	UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(HudParentMaterial, State.Owner);
 	Material->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.f, 1.f, 1.f, 1.f));
-	Material->SetTextureParameterValue(TEXT("Tex"), HudTarget);
+	Material->SetTextureParameterValue(TEXT("Tex"), HudTexture);
 	HudBoard = NewObject<UStaticMeshComponent>(State.Camera);
 	HudBoard->SetMobility(EComponentMobility::Movable);
 	HudBoard->SetStaticMesh(BoardMesh);
@@ -568,7 +655,7 @@ FString HudClock(int32 Sec)
 
 void TickHud(const FBveFeatureState& State)
 {
-	if (!HudBoard || !HudTarget || BoardMode != EVrBoard::Hud)
+	if (!HudBoard || !HudTexture || BoardMode != EVrBoard::Hud)
 	{
 		return;
 	}
