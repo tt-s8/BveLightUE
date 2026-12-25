@@ -1613,8 +1613,6 @@ void TickController(const FBveFeatureState& State)
 		if (ControllerDebug && Now >= NextDebugLogAt)
 		{
 			NextDebugLogAt = Now + 1.0;
-			static const FKey KeyRightGripAxis(TEXT("OculusTouch_Right_Grip_Axis"));
-			static const FKey KeyLeftGripAxis(TEXT("OculusTouch_Left_Grip_Axis"));
 			UE_LOG(LogBveVr, Display,
 				TEXT("vr: controller debug R trig %.2f L trig %.2f R grip %.2f L grip %.2f R stick %.2f,%.2f L stick %.2f,%.2f A %d B %d X %d Y %d menu %d"),
 				TriggerAxis[0], TriggerAxis[1],
@@ -1855,10 +1853,10 @@ BOOL CALLBACK FindBveWindowProc(HWND Window, LPARAM Param)
 		if (GetWindowRect(Window, &Rect) && Rect.right - Rect.left > 200 && Rect.bottom - Rect.top > 150)
 		{
 			Find->Found = Window;
-			return FALSE;
+			return 0;
 		}
 	}
-	return TRUE;
+	return 1;
 }
 void MoveMirrorWindow(const FBveFeatureState& State)
 {
