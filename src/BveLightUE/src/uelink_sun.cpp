@@ -119,6 +119,10 @@ void UeLink::writeVrHud() {
         hud.speedKmh = ck.speed;
         hud.locationM = ck.location;
         hud.timeMs = ck.timeMs;
+        hud.powerNotch = ck.powerNotch;
+        hud.brakeNotch = ck.brakeNotch;
+        hud.reverser = ck.reverser;
+        if (ck.powerNotch >= 0 || ck.brakeNotch >= 0) hud.flags |= blf::HUD_HANDLES;
         const auto& stops = scn_.stops;
         size_t next = stops.size();
         for (size_t i = 0; i < stops.size(); ++i)

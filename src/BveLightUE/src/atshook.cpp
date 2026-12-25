@@ -31,6 +31,7 @@ struct AtsHandles {
 };
 using PFN_Elapse = AtsHandles(WINAPI*)(AtsVehicleState, int*, int*);
 using PFN_Initialize = void(WINAPI*)(int);  // (the brake position BVE starts the vehicle with)
+using PFN_SetNotch = void(WINAPI*)(int);    // SetPower / SetBrake / SetReverser: the mascon's notch
 // what kernel32!GetProcAddress jumps to: the same with the caller's address as a third argument
 using PFN_GetProcAddress = FARPROC(WINAPI*)(HMODULE, LPCSTR, void*);
 PFN_GetProcAddress g_realGetProcAddress;
@@ -38,6 +39,7 @@ PFN_GetProcAddress g_realGetProcAddress;
 constexpr int kElapseSlots = 8;
 PFN_Elapse g_elapseReal[kElapseSlots];
 PFN_Initialize g_initReal[kElapseSlots];
+PFN_SetNotch g_powerReal[kElapseSlots], g_brakeReal[kElapseSlots], g_reverserReal[kElapseSlots];
 HMODULE g_elapseModule[kElapseSlots];
 int g_elapseNext;
 std::mutex g_atsMutex;
@@ -47,6 +49,10 @@ std::atomic<float> g_atsSpeed{0};
 std::atomic<double> g_atsSeenAt{-1e9};
 std::atomic<uint32_t> g_atsCalls{0};
 std::atomic<uint32_t> g_atsInits{0};
+// The mascon's notches as BVE tells them to the plugin (SetPower / SetBrake / SetReverser, and
+// Initialize's brake position): for the VR instrument HUD's "P0 B1" (docs/VR.md). -1 / -2: not
+// told yet (a vehicle without a plugin, or BVE has not called them since the load).
+std::atomic<int> g_atsPower{-1}, g_atsBrake{-1}, g_atsReverser{-2};
 
 // Test aid ([Test] AtsKeys = 14@20-20.3,14@45-45.3): ATS keys for the vehicle's plugin without the keyboard,
 // so that a test can switch something of the vehicle (its wiper) while BVE's window stays behind the user's
@@ -128,7 +134,27 @@ template <int N> AtsHandles WINAPI elapseThunk(AtsVehicleState vs, int* panel, i
 const PFN_Elapse g_elapseThunks[kElapseSlots] = {&elapseThunk<0>, &elapseThunk<1>, &elapseThunk<2>, &elapseThunk<3>,
                                                  &elapseThunk<4>, &elapseThunk<5>, &elapseThunk<6>, &elapseThunk<7>};
 
+template <int N> void WINAPI setPowerThunk(int notch) {
+    g_atsPower.store(notch, std::memory_order_relaxed);
+    g_powerReal[N](notch);
+}
+template <int N> void WINAPI setBrakeThunk(int notch) {
+    g_atsBrake.store(notch, std::memory_order_relaxed);
+    g_brakeReal[N](notch);
+}
+template <int N> void WINAPI setReverserThunk(int notch) {
+    g_atsReverser.store(notch, std::memory_order_relaxed);
+    g_reverserReal[N](notch);
+}
+const PFN_SetNotch g_powerThunks[kElapseSlots] = {&setPowerThunk<0>, &setPowerThunk<1>, &setPowerThunk<2>, &setPowerThunk<3>,
+                                                  &setPowerThunk<4>, &setPowerThunk<5>, &setPowerThunk<6>, &setPowerThunk<7>};
+const PFN_SetNotch g_brakeThunks[kElapseSlots] = {&setBrakeThunk<0>, &setBrakeThunk<1>, &setBrakeThunk<2>, &setBrakeThunk<3>,
+                                                  &setBrakeThunk<4>, &setBrakeThunk<5>, &setBrakeThunk<6>, &setBrakeThunk<7>};
+const PFN_SetNotch g_reverserThunks[kElapseSlots] = {&setReverserThunk<0>, &setReverserThunk<1>, &setReverserThunk<2>, &setReverserThunk<3>,
+                                                     &setReverserThunk<4>, &setReverserThunk<5>, &setReverserThunk<6>, &setReverserThunk<7>};
+
 template <int N> void WINAPI initializeThunk(int brake) {
+    g_atsBrake.store(brake, std::memory_order_relaxed);  // where BVE sets the vehicle anew
     const uint32_t n = g_atsInits.fetch_add(1, std::memory_order_relaxed) + 1;
     log("ats: Initialize(%d) of slot %d, call %u (the vehicle set anew: a start or a jump)", brake, N, n);
     g_initReal[N](brake);
@@ -142,7 +168,7 @@ const PFN_Initialize g_initThunks[kElapseSlots] = {&initializeThunk<0>, &initial
 bool elapseSlotLoaded(int k) {
     HMODULE still = nullptr;
     const DWORD fromAddr = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-    return g_elapseModule[k] && (g_elapseReal[k] || g_initReal[k]) &&
+    return g_elapseModule[k] && (g_elapseReal[k] || g_initReal[k] || g_powerReal[k] || g_brakeReal[k] || g_reverserReal[k]) &&
            ((GetModuleHandleExW(fromAddr, (LPCWSTR)g_elapseModule[k], &still) && still == g_elapseModule[k]) ||
             (g_elapseReal[k] && GetModuleHandleExW(fromAddr, (LPCWSTR)g_elapseReal[k], &still)) ||
             (g_initReal[k] && GetModuleHandleExW(fromAddr, (LPCWSTR)g_initReal[k], &still)));
@@ -152,7 +178,10 @@ FARPROC WINAPI Hook_GetProcAddress(HMODULE mod, LPCSTR name, void* caller) {
     const FARPROC real = g_realGetProcAddress(mod, name, caller);
     if (!real || (ULONG_PTR)name <= 0xFFFF) return real;
     const bool elapse = strcmp(name, "Elapse") == 0, initialize = !elapse && strcmp(name, "Initialize") == 0;
-    if (!elapse && !initialize) return real;
+    const bool setPower = !elapse && !initialize && strcmp(name, "SetPower") == 0;
+    const bool setBrake = !elapse && !initialize && !setPower && strcmp(name, "SetBrake") == 0;
+    const bool setReverser = !elapse && !initialize && !setPower && !setBrake && strcmp(name, "SetReverser") == 0;
+    if (!elapse && !initialize && !setPower && !setBrake && !setReverser) return real;
     // only modules that are ATS plugins (they export these as well)
     if (!g_realGetProcAddress(mod, "SetVehicleSpec", caller) || !g_realGetProcAddress(mod, "GetPluginVersion", caller)) return real;
     // Only the plugin BVE itself calls. A plugin that loads further plugins asks for their Elapse
@@ -178,11 +207,16 @@ FARPROC WINAPI Hook_GetProcAddress(HMODULE mod, LPCSTR name, void* caller) {
             return real;
         }
         g_elapseNext = slot + 1;
-        g_elapseReal[slot] = nullptr, g_initReal[slot] = nullptr;  // (BVE may ask for the two in either order)
+        g_elapseReal[slot] = nullptr, g_initReal[slot] = nullptr;  // (BVE may ask for them in any order)
+        g_powerReal[slot] = g_brakeReal[slot] = g_reverserReal[slot] = nullptr;
     }
     g_elapseModule[slot] = mod;
     wchar_t path[MAX_PATH] = L"";
     GetModuleFileNameW(mod, path, MAX_PATH);
+    if (setPower || setBrake || setReverser) {
+        (setPower ? g_powerReal : setBrake ? g_brakeReal : g_reverserReal)[slot] = (PFN_SetNotch)real;
+        return (FARPROC)(setPower ? g_powerThunks : setBrake ? g_brakeThunks : g_reverserThunks)[slot];
+    }
     if (initialize) {
         g_initReal[slot] = (PFN_Initialize)real;
         log("ats: Initialize of %s is watched (a jump of the scenario's clock), slot %d, real %p, caller %p", narrow(path).c_str(), slot, (void*)real, caller);
@@ -235,6 +269,9 @@ AtsClock atsClock() {
     c.location = g_atsLocation.load(std::memory_order_relaxed);
     c.speed = g_atsSpeed.load(std::memory_order_relaxed);
     c.inits = g_atsInits.load(std::memory_order_relaxed);
+    c.powerNotch = g_atsPower.load(std::memory_order_relaxed);
+    c.brakeNotch = g_atsBrake.load(std::memory_order_relaxed);
+    c.reverser = g_atsReverser.load(std::memory_order_relaxed);
     return c;
 }
 

@@ -143,6 +143,9 @@ struct AtsClock {
     // how often BVE has called the plugin's Initialize so far: the ATS plugin interface's call for a vehicle set
     // anew - at the start of a scenario and on every jump (to a station, by distance), where the clock jumps
     uint32_t inits = 0;
+    // the mascon's notches as BVE tells them to the plugin (SetPower / SetBrake / SetReverser;
+    // the brake also from Initialize): -1 / -2 until told. For the VR HUD (docs/VR.md).
+    int powerNotch = -1, brakeNotch = -1, reverser = -2;
 };
 void installAtsHook();
 AtsClock atsClock();

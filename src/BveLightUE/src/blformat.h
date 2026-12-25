@@ -218,6 +218,9 @@ struct Light {
 // loads (scenario.cpp: Station[key].Put, SpeedLimit.Begin/End). A field whose flag is not set is
 // not known (no ATS plugin, no station ahead, no limit in force) and the application shows "--".
 // hud.seq is odd while the block is being rewritten and even when it is whole (as settingsSeq).
+// Version 20 adds the mascon notches (powerNotch / brakeNotch / reverser, HUD_HANDLES): what BVE
+// tells the ATS plugin through SetPower / SetBrake / SetReverser (atshook.cpp), -1 each until
+// BVE has told it (the brake starts from Initialize's argument).
 //
 // Resource stream: Control::resWrite / resRead count bytes since the start and only grow; a
 // record starts at (position % resCapacity) and never wraps - REC_PAD fills the end of the ring.
@@ -258,7 +261,7 @@ struct Light {
 // started with (BveLink.cpp EngineAdapterIndex; -1 = it does not see that adapter) and
 // appResult = APP_WRONG_ADAPTER, and ends with kExitWrongAdapter. A LUID is one number here: LowPart in the
 // low 32 bits, HighPart in the high ones.
-constexpr uint32_t kLinkVersion = 19;
+constexpr uint32_t kLinkVersion = 20;
 constexpr uint32_t kAnswerSinceVersion = 12;  // the first version with Control::appLinkVersion / appResult
 constexpr int kExitLinkVersion = 23;  // exit code of the application: the link version is not its own
 constexpr int kExitWrongAdapter = 24;  // exit code of the application: its device is on another adapter than BVE's
@@ -303,6 +306,7 @@ enum HudFlags : uint32_t {
     HUD_LIMIT = 8,       // speedLimitKmh is in force here (SpeedLimit.Begin without its End)
     HUD_NEXT_LIMIT = 16, // nextLimitDistM / nextLimitKmh: the next SpeedLimit.Begin ahead
     HUD_AFTER = 32,      // afterStation[] / afterArrSec: the stop after the next one
+    HUD_HANDLES = 64,    // powerNotch / brakeNotch / reverser are the mascon's (version 20)
 };
 struct HudInfo {
     uint32_t seq;           // odd while being rewritten, even when whole; 0 = never written
@@ -316,7 +320,9 @@ struct HudInfo {
     float nextLimitKmh;
     int32_t arrSec, depSec; // scheduled arrival / departure at the next stop, seconds of the day
     int32_t afterArrSec;
-    uint32_t pad;
+    int32_t powerNotch;     // version 20: the power notch (-1: not told yet)
+    int32_t brakeNotch;     // the brake notch (-1: not told yet)
+    int32_t reverser;       // -1 back, 0 neutral, 1 forward (-2: not told yet)
     char station[64];       // next stop's name, UTF-8
     char afterStation[64];  // the stop after it, UTF-8
 };
@@ -391,7 +397,7 @@ struct FrameSlot {
 // Both sides compile this header, so these hold for both. A change of any record or of Control fails
 // here: raise kLinkVersion (records of the scene file: kVersion as well) and write the new numbers
 // below together with the new version; the versions are part of the checks for that reason.
-static_assert(kLinkVersion == 19 && kVersion == 6, "layout changed? raise the version(s) and update the sizes below");
+static_assert(kLinkVersion == 20 && kVersion == 6, "layout changed? raise the version(s) and update the sizes below");
 static_assert(sizeof(FileHeader) == 8 && sizeof(RecordHeader) == 8, "file and record headers");
 static_assert(sizeof(Texture) == 24 && sizeof(Mesh) == 20 && sizeof(Material) == 56, "Texture / Mesh / Material records");
 static_assert(sizeof(Instance) == 80 && sizeof(Light) == 80, "Instance / Light (follow the Frame in a frame slot)");
@@ -407,9 +413,9 @@ static_assert(offsetof(Control, adapterLuid) == 5368 && offsetof(Control, appAda
               "Control: the graphics adapter (version 16)");
 static_assert(offsetof(Control, panelWanted) == 5392 && offsetof(Control, panels) == 5400,
               "Control: the cab panel (version 17)");
-static_assert(sizeof(HudInfo) == 184 && offsetof(Control, hud) == 5464,
-              "Control: the VR instrument HUD (version 18)");
-static_assert(offsetof(Control, panelWidth) == 5648 && sizeof(Control) == 5656,
+static_assert(sizeof(HudInfo) == 192 && offsetof(Control, hud) == 5464,
+              "Control: the VR instrument HUD (version 18, mascon notches version 20)");
+static_assert(offsetof(Control, panelWidth) == 5656 && sizeof(Control) == 5664,
               "Control: the panel picture's size (version 19)");
 
 }  // namespace blf

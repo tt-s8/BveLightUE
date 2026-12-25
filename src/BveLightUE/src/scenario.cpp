@@ -628,6 +628,7 @@ struct MapWalk {
     size_t keptBytes = 0;
     std::vector<std::wstring> structureLists;  // every Structure.Load, in the order the statements come
     std::wstring signalList, stationList;      // the last Signal.Load / Station.Load
+    std::vector<std::wstring> stationLists;    // every Station.Load (the VR HUD merges their rows)
     // For the VR instrument HUD (docs/VR.md): Station[key].Put and SpeedLimit.Begin/End with the
     // distance they stand at, in the order the walk meets them (sorted by distance at the end).
     std::vector<std::pair<double, std::wstring>> stationPuts;
@@ -707,13 +708,28 @@ void mapStatement(MapWalk& st, const std::wstring& stmt, const std::wstring& dir
     for (int k = 0; k < 3; ++k) {
         const size_t n = wcslen(kLoads[k]);
         if (stmt.compare(0, n, kLoads[k]) != 0) continue;
-        // (a name without quotes is read for the structure list only: the keys of the other trains'
-        // cars are looked up in it. The other two lists stay as they were.)
-        if (!fileOf(argsOf(stmt, n - 1)[0], &file, k == 0)) return fail();
+        // A name without quotes is read for every list: BVE 5's first syntax writes them all
+        // that way (Station.Load(Stations.csv);), and a quoted name is still a value first.
+        const std::wstring arg = argsOf(stmt, n - 1)[0];
+        if (!fileOf(arg, &file, true)) return fail();
         if (file.empty()) return;
+        // A relative name in an included file of another folder: BVE takes it from the folder
+        // of the map the scenario names (as with the train files below). Try that when the
+        // file beside the statement is not there.
+        if (!fileExists(file) && !st.rootDir.empty() && dir != st.rootDir) {
+            std::wstring name;
+            if (nameOf(arg, true, &name) && !name.empty() && !isAbsolute(name)) {
+                const std::wstring fromRoot = normalizePath(st.rootDir + name);
+                if (fileExists(fromRoot)) file = fromRoot;
+            }
+        }
         if (k == 0) st.structureLists.push_back(file);
         else if (k == 1) st.signalList = file;
-        else st.stationList = file;
+        else {
+            st.stationList = file;
+            if (std::find(st.stationLists.begin(), st.stationLists.end(), file) == st.stationLists.end())
+                st.stationLists.push_back(file);
+        }
         return;
     }
     // The VR instrument HUD (docs/VR.md): where the stops are and where the speed limit changes.
@@ -1645,21 +1661,27 @@ ScenarioInfo loadScenarioInfo() {
     }
 
     // The VR instrument HUD's stops and speed limits (docs/VR.md): the map's Station[key].Put
-    // joined with the station list's rows (key, name, arrival, departure, ...), both in distance
-    // order. A Put whose key has no row keeps the key as its name and no times.
+    // joined with the station lists' rows (key, name, arrival, departure, ...), both in distance
+    // order. Every Station.Load the walk met is merged (a map may load one list for the times
+    // and another included file a second one; the last row of a key wins), and the list BVE
+    // opened is merged too when the walk found none of it. A Put whose key has no row keeps an
+    // empty name (the HUD shows "--", not the internal key like "sta1") and no times.
     if (walked) {
         std::unordered_map<std::wstring, std::vector<std::wstring>> rows;
-        if (!stationList.empty())
-            for (const auto& row : listRows(stationList))
+        std::vector<std::wstring> lists = walk.stationLists;
+        if (!stationList.empty() && std::find(lists.begin(), lists.end(), stationList) == lists.end())
+            lists.push_back(stationList);
+        for (const std::wstring& list : lists)
+            for (const auto& row : listRows(list))
                 if (row.size() > 1) rows[lower(trim(row[0]))] = row;
+        size_t named = 0;
         for (const auto& put : walk.stationPuts) {
             StationStop stop;
             stop.dist = put.first;
             stop.key = put.second;
-            stop.name = put.second;
             const auto row = rows.find(lower(trim(put.second)));
             if (row != rows.end()) {
-                if (row->second.size() > 1 && !trim(row->second[1]).empty()) stop.name = trim(row->second[1]);
+                if (row->second.size() > 1 && !trim(row->second[1]).empty()) stop.name = trim(row->second[1]), ++named;
                 double t;
                 if (row->second.size() > 2 && parseTime(row->second[2], &t)) stop.arrSec = t;
                 if (row->second.size() > 3 && parseTime(row->second[3], &t)) stop.depSec = t;
@@ -1671,9 +1693,11 @@ ScenarioInfo loadScenarioInfo() {
         info.speedLimits = walk.speedLimits;
         std::stable_sort(info.speedLimits.begin(), info.speedLimits.end(),
                          [](const SpeedLimitMark& a, const SpeedLimitMark& b) { return a.dist < b.dist; });
-        char buf[160];
-        snprintf(buf, sizeof buf, "%zu stops, %zu speed limit marks (VR HUD)", info.stops.size(), info.speedLimits.size());
+        char buf[320];
+        snprintf(buf, sizeof buf, "%zu stops (%zu named from %zu station list(s), %zu rows), %zu speed limit marks (VR HUD)",
+                 info.stops.size(), named, lists.size(), rows.size(), info.speedLimits.size());
         info.hudFrom = buf;
+        if (!lists.empty()) info.hudFrom += ", station list " + narrow(lists.back());
     }
 
     // BveLightUE's settings, each key from the first place that has it: the scenario file's comment lines,

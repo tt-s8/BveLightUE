@@ -15,6 +15,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/Texture2D.h"
+#include "Engine/GameViewportClient.h"  // the mirror window handle (moved off BVE's window)
 #include "EnhancedInputSubsystems.h"  // code-built mapping context for the controllers (below)
 #include "EnhancedPlayerInput.h"
 #include "InputAction.h"
@@ -29,7 +30,8 @@
 #include "Misc/Parse.h"
 #include "Misc/ConfigCacheIni.h"  // GConfig (the OpenXR interaction profiles in force, logged)
 #include "Misc/Paths.h"
-#include "Framework/Application/SlateApplication.h"  // the HUD font measure (below)
+#include "Framework/Application/SlateApplication.h"
+#include "Widgets/SWindow.h"  // the mirror window (moved beside BVE's at the start)  // the HUD font measure (below)
 #include "Fonts/FontMeasure.h"
 #include "Fonts/CompositeFont.h"  // FCompositeFont (the HUD text, from a system font file)
 #include "Styling/CoreStyle.h"  // FCoreStyle::GetDefaultFontStyle (the HUD fallback font)
@@ -112,6 +114,8 @@ struct FHudFields
 	int32 ArrSec = -1, DepSec = -1, TimeSec = -1;
 	FString AfterStation;
 	int32 AfterArrSec = -1;
+	bool bHandles = false;  // the mascon notches (HUD_HANDLES); -1 each: not told yet
+	int32 PowerNotch = -1, BrakeNotch = -1, Reverser = -2;
 };
 FHudFields HudFields;
 double HudNextTextAt = 0.0;
@@ -586,7 +590,8 @@ void RedrawHud(UObject* /*WorldContext*/)
 		DrawLine(HudClock(HudFields.TimeSec), 40, 24, 56, Pale, false);
 		if (HudFields.bNextStop)
 		{
-			FString Top = FString::Printf(TEXT("次は %s"), *HudFields.Station);
+			FString Top = FString::Printf(TEXT("次は %s"),
+				HudFields.Station.IsEmpty() ? TEXT("--") : *HudFields.Station);
 			if (HudFields.bStopTimes)
 			{
 				Top += FString::Printf(TEXT("  着 %s  発 %s"),
@@ -614,6 +619,19 @@ void RedrawHud(UObject* /*WorldContext*/)
 		DrawLine(FString::Printf(TEXT("%.0f"), HudFields.SpeedKmh), 40, 600, 330,
 			bOver ? RGB(255, 90, 90) : White, true);
 		DrawLine(TEXT("km/h"), 560, 860, 64, Pale, false);
+		// the mascon, as "P0 B1" (the reverser as F/N/R when known), right of the speed
+		{
+			const FString Power = HudFields.PowerNotch >= 0
+				? FString::Printf(TEXT("P%d"), HudFields.PowerNotch) : FString(TEXT("P--"));
+			const FString Brake = HudFields.BrakeNotch >= 0
+				? FString::Printf(TEXT("B%d"), HudFields.BrakeNotch) : FString(TEXT("B--"));
+			FString Mascon = Power + TEXT(" ") + Brake;
+			if (HudFields.Reverser >= -1 && HudFields.Reverser <= 1)
+			{
+				Mascon += HudFields.Reverser > 0 ? TEXT("  F") : HudFields.Reverser < 0 ? TEXT("  R") : TEXT("  N");
+			}
+			DrawLine(Mascon, 560, 720, 96, White, true);
+		}
 		// distance to the stop, huge at the lower right
 		if (HudFields.bNextStop)
 		{
@@ -816,6 +834,10 @@ void TickHud(const FBveFeatureState& State)
 	{
 		HudFields.bValid = true;
 		HudFields.SpeedKmh = Hud.speedKmh;
+		HudFields.bHandles = (Hud.flags & blf::HUD_HANDLES) != 0;
+		HudFields.PowerNotch = Hud.powerNotch;
+		HudFields.BrakeNotch = Hud.brakeNotch;
+		HudFields.Reverser = Hud.reverser;
 		HudFields.TimeSec = Hud.timeMs / 1000;
 		HudFields.bLimit = (Hud.flags & blf::HUD_LIMIT) != 0;
 		HudFields.LimitKmh = Hud.speedLimitKmh;
@@ -834,10 +856,17 @@ void TickHud(const FBveFeatureState& State)
 			HudFields.AfterArrSec = Hud.afterArrSec;
 		}
 		Text = FString::Printf(TEXT("%.0f km/h    %s"), Hud.speedKmh, *HudClock(Hud.timeMs / 1000));
+		if (Hud.flags & blf::HUD_HANDLES)
+		{
+			Text += FString::Printf(TEXT("    P%s B%s"),
+				Hud.powerNotch >= 0 ? *FString::FromInt(Hud.powerNotch) : TEXT("--"),
+				Hud.brakeNotch >= 0 ? *FString::FromInt(Hud.brakeNotch) : TEXT("--"));
+		}
 		if (Hud.flags & blf::HUD_NEXT_STOP)
 		{
 			const FString Name = FString(UTF8_TO_TCHAR(Hud.station));
-			Text += FString::Printf(TEXT("\n次は %s  あと %.0f m"), *Name, Hud.nextStopDistM);
+			Text += FString::Printf(TEXT("\n次は %s  あと %.0f m"),
+				Name.IsEmpty() ? TEXT("--") : *Name, Hud.nextStopDistM);
 			if (Hud.flags & blf::HUD_STOP_TIMES)
 			{
 				Text += FString::Printf(TEXT("\n着 %s  発 %s"), *HudClock(Hud.arrSec), *HudClock(Hud.depSec));
@@ -851,7 +880,9 @@ void TickHud(const FBveFeatureState& State)
 			}
 			if (Hud.flags & blf::HUD_AFTER)
 			{
-				Text += FString::Printf(TEXT("\nその次 %s  着 %s"), UTF8_TO_TCHAR(Hud.afterStation), *HudClock(Hud.afterArrSec));
+				const FString After = FString(UTF8_TO_TCHAR(Hud.afterStation));
+				Text += FString::Printf(TEXT("\nその次 %s  着 %s"),
+					After.IsEmpty() ? TEXT("--") : *After, *HudClock(Hud.afterArrSec));
 			}
 		}
 		else
@@ -973,6 +1004,10 @@ bool bAnalogWasOver[AnalogCount] = {};
 // stick click, menu.
 constexpr int32 ButtonCount = 9;
 bool bButtonWasDown[ButtonCount] = {};
+// The grips repeat a key assignment while held, like the triggers (their squeeze depth
+// sets the pace); BoardCycle/Recenter still fire once on the press edge.
+double NextGripAt[2] = {};       // left, right
+double GripHeldSince[2] = {};
 struct FPendingKeyUp { WORD Vk; double At; };
 TArray<FPendingKeyUp> PendingKeyUps;
 
@@ -1519,6 +1554,8 @@ void TickController(const FBveFeatureState& State)
 	static const FKey KeyRightThumbstick(TEXT("OculusTouch_Right_Thumbstick_Click"));
 	static const FKey KeyLeftThumbstick(TEXT("OculusTouch_Left_Thumbstick_Click"));
 	static const FKey KeyMenu(TEXT("OculusTouch_Left_Menu_Click"));
+	static const FKey KeyLeftGripAxis(TEXT("OculusTouch_Left_Grip_Axis"));
+	static const FKey KeyRightGripAxis(TEXT("OculusTouch_Right_Grip_Axis"));
 	float RightX = PC->GetInputAnalogKeyState(KeyRightThumbstickX);
 	float RightY = PC->GetInputAnalogKeyState(KeyRightThumbstickY);
 	float LeftX = PC->GetInputAnalogKeyState(KeyLeftThumbstickX);
@@ -1526,6 +1563,9 @@ void TickController(const FBveFeatureState& State)
 	float TriggerAxis[2] = {
 		PC->GetInputAnalogKeyState(KeyRightTriggerAxis),
 		PC->GetInputAnalogKeyState(KeyLeftTriggerAxis)};
+	float GripAxis[2] = {  // left, right: the squeeze depth, for the grip key repeat's pace
+		PC->GetInputAnalogKeyState(KeyLeftGripAxis),
+		PC->GetInputAnalogKeyState(KeyRightGripAxis)};
 	bool Buttons[ButtonCount] = {
 		PC->IsInputKeyDown(KeyRightFace1),   // A
 		PC->IsInputKeyDown(KeyRightFace2),   // B
@@ -1651,12 +1691,19 @@ void TickController(const FBveFeatureState& State)
 			NextAnalogAt[I] = Now + RepeatStart;
 			AnalogHeldSince[I] = 0.0;
 		}
+		for (int32 I = 0; I < 2; ++I)
+		{
+			NextGripAt[I] = Now + RepeatStart;
+			GripHeldSince[I] = 0.0;
+		}
 		return;
 	}
 	// The repeat interval while a control is held: starts at RepeatStart, reaches RepeatMin after
 	// RepeatAccel seconds held, and is scaled by how far the control is over (Depth 0..1 past the
 	// dead zone): fully over is the fastest from the start. Holding a grip forces the fastest.
-	const bool bGripBoost = Buttons[4] || Buttons[5];
+	// (a grip with a key assignment of its own repeats that key instead of boosting)
+	const bool bGripBoost = (Buttons[4] && K.Bind[CtlLeftGrip].Action != EBindAction::Key) ||
+		(Buttons[5] && K.Bind[CtlRightGrip].Action != EBindAction::Key);
 	auto RepeatInterval = [&](double HeldSince, float Depth) {
 		const float Held = float(Now - HeldSince);
 		float Interval = FMath::Lerp(RepeatStart, RepeatMin, FMath::Clamp(Held / RepeatAccel, 0.f, 1.f));
@@ -1729,6 +1776,30 @@ void TickController(const FBveFeatureState& State)
 	for (int32 I = 0; I < ButtonCount; ++I)
 	{
 		const FBinding& Bind = K.Bind[ButtonMap[I].Ctl];
+		// The grips (Buttons 4/5) repeat a key assignment while held, like the triggers:
+		// one tap at once, then faster the deeper and longer the squeeze. An internal
+		// assignment (BoardCycle/Recenter) still fires once, on the press edge below.
+		if ((I == 4 || I == 5) && Bind.Action == EBindAction::Key)
+		{
+			const int32 G = I - 4;  // left, right
+			if (!Buttons[I])
+			{
+				NextGripAt[G] = 0.0;
+				GripHeldSince[G] = 0.0;
+				continue;
+			}
+			if (GripHeldSince[G] == 0.0)
+			{
+				GripHeldSince[G] = Now;
+			}
+			if (Now >= NextGripAt[G])
+			{
+				TapKey(Bind.Vk);
+				NextGripAt[G] = Now + RepeatInterval(GripHeldSince[G],
+					FMath::Clamp(GripAxis[G], 0.f, 1.f));
+			}
+			continue;
+		}
 		if (Buttons[I] == bButtonWasDown[I])
 		{
 			continue;
@@ -1761,6 +1832,89 @@ bool BveVr::Enabled()
 	static const bool bEnabled = FParse::Param(FCommandLine::Get(), TEXT("BveVR"));
 	return bEnabled;
 }
+
+namespace
+{
+// The mirror window starts where the engine puts it, usually over BVE's window. Move it
+// once, at the start, beside BVE's window (right if it fits in the work area, else left,
+// else below, else the work area's corner), so the two do not overlap. BVE's window is
+// the visible top-level window of the process -BveLink=<pid> names. -BlVrWindowOffset=0
+// leaves the window where it starts. Retried from Tick until both windows exist (the
+// viewport window may not be there at Setup), then never again: where the user drags it
+// afterwards is theirs.
+bool bWindowMoved = false;
+struct FFindBveWindow { DWORD Pid; HWND Found; };
+BOOL CALLBACK FindBveWindowProc(HWND Window, LPARAM Param)
+{
+	FFindBveWindow* Find = reinterpret_cast<FFindBveWindow*>(Param);
+	DWORD Pid = 0;
+	GetWindowThreadProcessId(Window, &Pid);
+	if (Pid == Find->Pid && IsWindowVisible(Window) && GetWindow(Window, GW_OWNER) == nullptr)
+	{
+		RECT Rect = {};
+		if (GetWindowRect(Window, &Rect) && Rect.right - Rect.left > 200 && Rect.bottom - Rect.top > 150)
+		{
+			Find->Found = Window;
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+void MoveMirrorWindow(const FBveFeatureState& State)
+{
+	if (bWindowMoved || !State.World)
+	{
+		return;
+	}
+	static int32 Offset = -1;
+	if (Offset < 0)
+	{
+		Offset = 1;
+		FParse::Value(FCommandLine::Get(), TEXT("-BlVrWindowOffset="), Offset);
+	}
+	if (!Offset)
+	{
+		bWindowMoved = true;
+		return;
+	}
+	UGameViewportClient* Viewport = State.World->GetGameViewport();
+	TSharedPtr<SWindow> SlateWindow = Viewport ? Viewport->GetWindow() : nullptr;
+	HWND Mine = SlateWindow.IsValid() && SlateWindow->GetNativeWindow().IsValid()
+		? static_cast<HWND>(SlateWindow->GetNativeWindow()->GetOSWindowHandle()) : nullptr;
+	if (!Mine)
+	{
+		return;  // not up yet; Tick tries again
+	}
+	int32 BvePid = 0;
+	FParse::Value(FCommandLine::Get(), TEXT("-BveLink="), BvePid);
+	FFindBveWindow Find = { static_cast<DWORD>(BvePid), nullptr };
+	if (BvePid > 0)
+	{
+		EnumWindows(&FindBveWindowProc, reinterpret_cast<LPARAM>(&Find));
+	}
+	RECT MineRect = {}, BveRect = {};
+	GetWindowRect(Mine, &MineRect);
+	const int32 Width = MineRect.right - MineRect.left, Height = MineRect.bottom - MineRect.top;
+	// The work area of the monitor BVE is on (or of this window, without BVE's).
+	HMONITOR Monitor = MonitorFromWindow(Find.Found ? Find.Found : Mine, MONITOR_DEFAULTTONEAREST);
+	MONITORINFO Info = { sizeof(MONITORINFO) };
+	GetMonitorInfoW(Monitor, &Info);
+	const RECT Work = Info.rcWork;
+	int32 X = Work.left, Y = Work.top;
+	if (Find.Found && GetWindowRect(Find.Found, &BveRect))
+	{
+		if (BveRect.right + Width <= Work.right) { X = BveRect.right; Y = BveRect.top; }
+		else if (BveRect.left - Width >= Work.left) { X = BveRect.left - Width; Y = BveRect.top; }
+		else if (BveRect.bottom + Height <= Work.bottom) { X = BveRect.left; Y = BveRect.bottom; }
+		else { X = Work.left; Y = Work.top; }
+	}
+	X = FMath::Clamp(X, (int32)Work.left, FMath::Max((int32)Work.left, (int32)Work.right - Width));
+	Y = FMath::Clamp(Y, (int32)Work.top, FMath::Max((int32)Work.top, (int32)Work.bottom - Height));
+	SetWindowPos(Mine, nullptr, X, Y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+	bWindowMoved = true;
+	UE_LOG(LogBveVr, Display, TEXT("vr: mirror window moved to %d,%d (beside BVE's window; -BlVrWindowOffset=0 leaves it)"), X, Y);
+}
+}  // namespace
 
 void BveVr::Setup(FBveFeatureState& State)
 {
@@ -1842,6 +1996,7 @@ void BveVr::Tick(const FBveFeatureState& State)
 	}
 	TickPanel(State);  // also while the HMD is not up yet: the board is ready when it comes up
 	TickHud(State);
+	MoveMirrorWindow(State);  // once, when both windows exist: not over BVE's window
 	// Keep the cursor visible over the mirror window even after it takes focus (the game
 	// input mode hides it on activation; Setup alone is not enough, and the player
 	// controller may not exist yet at Setup time).
