@@ -95,6 +95,25 @@ UStaticMesh* BoardMesh = nullptr;          // the 1x1 quad both boards share (Se
 UMaterialInterface* BoardParent = nullptr; // M_Bve_Unlit_Translucent_2S
 UTexture2D* HudTexture = nullptr;  // GDI-drawn HUD picture (DrawHudGdi below)
 FString HudText;                 // what the HUD board shows now (rebuilt at 10 Hz in TickHud)
+// The instrument values behind HudText, for the big translucent layout (RedrawHud):
+// speed/limit/distance drawn large like a driving-game HUD, the rest smaller above.
+struct FHudFields
+{
+	bool bValid = false;
+	float SpeedKmh = 0.f;
+	bool bLimit = false;
+	float LimitKmh = 0.f;
+	bool bNextLimit = false;
+	float NextLimitKmh = 0.f, NextLimitDistM = 0.f;
+	bool bNextStop = false;
+	FString Station;
+	float NextStopDistM = 0.f;
+	bool bStopTimes = false;
+	int32 ArrSec = -1, DepSec = -1, TimeSec = -1;
+	FString AfterStation;
+	int32 AfterArrSec = -1;
+};
+FHudFields HudFields;
 double HudNextTextAt = 0.0;
 
 void ApplyPanelVisibility()
@@ -466,6 +485,8 @@ void UBveVrHudCanvas::OnHudUpdate(UCanvas* Canvas, int32 Width, int32 Height)
 
 namespace
 {
+FString HudClock(int32 Sec);  // below, with TickHud
+
 // Draw HudText into the HUD texture with Win32 GDI and upload it.
 //
 // Why not UCanvas/FCanvasTextItem (tried first, both through a UCanvasRenderTarget2D
@@ -509,8 +530,9 @@ void RedrawHud(UObject* /*WorldContext*/)
 		return;
 	}
 	HGDIOBJ OldBitmap = SelectObject(Dc, Bitmap);
-	// Dark ground, the old clear colour.
-	HBRUSH Ground = CreateSolidBrush(RGB(5, 8, 13));
+	// Dark ground; its alpha is made below (the board is translucent now, so the
+	// scenery shows through and only the letters are solid).
+	HBRUSH Ground = CreateSolidBrush(RGB(8, 14, 26));
 	RECT All = {0, 0, kHudTexW, kHudTexH};
 	FillRect(Dc, &All, Ground);
 	DeleteObject(Ground);
@@ -531,7 +553,7 @@ void RedrawHud(UObject* /*WorldContext*/)
 	static int32 HudTest = -1;
 	if (HudTest < 0)
 	{
-		HudTest = 1;
+		HudTest = 0;  // the letters are known to arrive now; -BlVrHudTest=1 brings it back
 		FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudTest="), HudTest);
 	}
 	if (HudTest)
@@ -544,19 +566,98 @@ void RedrawHud(UObject* /*WorldContext*/)
 	}
 	TArray<FString> Lines;
 	HudText.ParseIntoArrayLines(Lines);
-	int32 Y = 28;
-	for (int32 I = 0; I < Lines.Num(); ++I)
+	if (HudFields.bValid && !bLearnMode)
 	{
-		const int32 Size = I == 0 ? 92 : 44;  // the speed first and largest
-		DrawLine(Lines[I], 40, Y, Size,
-			I == 0 ? RGB(255, 255, 255) : RGB(217, 235, 255), I == 0);
-		Y += int32(Size * 1.45f);
+		// Driving-game layout: the speed huge at the lower left, the limit above it,
+		// the distance to the stop huge at the lower right, station and times above.
+		const COLORREF White = RGB(255, 255, 255);
+		const COLORREF Pale = RGB(170, 220, 255);
+		const COLORREF Cyan = RGB(120, 230, 255);
+		// top band: clock and next station with its times
+		DrawLine(HudClock(HudFields.TimeSec), 40, 24, 56, Pale, false);
+		if (HudFields.bNextStop)
+		{
+			FString Top = FString::Printf(TEXT("次は %s"), *HudFields.Station);
+			if (HudFields.bStopTimes)
+			{
+				Top += FString::Printf(TEXT("  着 %s  発 %s"),
+					*HudClock(HudFields.ArrSec), *HudClock(HudFields.DepSec));
+			}
+			DrawLine(Top, 40, 100, 72, White, true);
+			if (!HudFields.AfterStation.IsEmpty())
+			{
+				DrawLine(FString::Printf(TEXT("その次 %s  着 %s"),
+					*HudFields.AfterStation, *HudClock(HudFields.AfterArrSec)), 40, 196, 48, Pale, false);
+			}
+		}
+		// limit above the speed, smaller; red when over it
+		const bool bOver = HudFields.bLimit && HudFields.SpeedKmh > HudFields.LimitKmh + 0.5f;
+		DrawLine(HudFields.bLimit
+				? FString::Printf(TEXT("制限 %.0f"), HudFields.LimitKmh)
+				: FString(TEXT("制限 --")),
+			60, 430, 84, bOver ? RGB(255, 90, 90) : Pale, true);
+		if (HudFields.bNextLimit)
+		{
+			DrawLine(FString::Printf(TEXT("%.0f m先 %.0f"), HudFields.NextLimitDistM, HudFields.NextLimitKmh),
+				60, 530, 52, Pale, false);
+		}
+		// the speed itself, as large as the board allows
+		DrawLine(FString::Printf(TEXT("%.0f"), HudFields.SpeedKmh), 40, 600, 330,
+			bOver ? RGB(255, 90, 90) : White, true);
+		DrawLine(TEXT("km/h"), 560, 860, 64, Pale, false);
+		// distance to the stop, huge at the lower right
+		if (HudFields.bNextStop)
+		{
+			const float Dist = HudFields.NextStopDistM;
+			DrawLine(Dist >= 0.f ? TEXT("停止位置まで") : TEXT("停止位置を過ぎています"),
+				880, 560, 56, Pale, false);
+			DrawLine(Dist < 300.f && Dist > -300.f
+					? FString::Printf(TEXT("%.1f"), FMath::Abs(Dist))
+					: FString::Printf(TEXT("%.0f"), FMath::Abs(Dist)),
+				880, 630, 240, Cyan, true);
+			DrawLine(TEXT("m"), 1450, 830, 64, Pale, false);
+			if (HudFields.bStopTimes && HudFields.ArrSec >= 0 && HudFields.TimeSec >= 0)
+			{
+				DrawLine(FString::Printf(TEXT("到着時刻まで %d 秒"), HudFields.ArrSec - HudFields.TimeSec),
+					880, 920, 52, Pale, false);
+			}
+		}
+	}
+	else
+	{
+		// Learn mode / no numbers: the lines plainly, large enough to read at a glance.
+		int32 Y = 60;
+		for (int32 I = 0; I < Lines.Num(); ++I)
+		{
+			const int32 Size = I == 0 ? 96 : 64;
+			DrawLine(Lines[I], 60, Y, Size,
+				I == 0 ? RGB(255, 255, 255) : RGB(217, 235, 255), I == 0);
+			Y += int32(Size * 1.5f);
+		}
 	}
 	GdiFlush();
 	FMemory::Memcpy(Pixels.GetData(), Bits, Pixels.Num());
-	for (int32 I = 3; I < Pixels.Num(); I += 4)
+	// Alpha for the translucent board material (premultiplied colour, alpha = coverage,
+	// as the panel picture): the ground stays see-through (-BlVrHudAlpha=, 0..1, default
+	// 0.35), the letters solid. Coverage is read back from how far each pixel's colour
+	// stands from the ground colour GDI filled, which the anti-aliased edges blend into.
+	static float HudAlpha = -1.f;
+	if (HudAlpha < 0.f)
 	{
-		Pixels[I] = 255;  // GDI leaves alpha at 0; the board material is opaque but be exact
+		HudAlpha = 0.35f;
+		FParse::Value(FCommandLine::Get(), TEXT("-BlVrHudAlpha="), HudAlpha);
+		HudAlpha = FMath::Clamp(HudAlpha, 0.f, 1.f);
+	}
+	const int32 GroundA = int32(HudAlpha * 255.f);
+	for (int32 I = 0; I < Pixels.Num(); I += 4)
+	{
+		const int32 B = Pixels[I], G = Pixels[I + 1], R = Pixels[I + 2];
+		const int32 Cover = FMath::Clamp(FMath::Max3(R - 8, G - 14, B - 26) * 255 / 200, 0, 255);
+		const int32 A = FMath::Max(GroundA, Cover);
+		Pixels[I] = uint8(B * A / 255);
+		Pixels[I + 1] = uint8(G * A / 255);
+		Pixels[I + 2] = uint8(R * A / 255);
+		Pixels[I + 3] = uint8(A);
 	}
 	SelectObject(Dc, OldBitmap);
 	DeleteObject(Bitmap);
@@ -601,13 +702,9 @@ void SetupHud(FBveFeatureState& State)
 	HudTexture->Filter = TF_Bilinear;
 	HudTexture->UpdateResource();
 	HudText = TEXT("-- km/h\n速度・位置を取得できません\n(ATSプラグインなし?)");  // shown until TickHud has numbers
-	UMaterialInterface* HudParentMaterial = LoadObject<UMaterialInterface>(nullptr,
-		TEXT("/Game/BVE/Materials/M_Bve_Unlit_Opaque_2S.M_Bve_Unlit_Opaque_2S"));
-	if (!HudParentMaterial)
-	{
-		UE_LOG(LogBveVr, Warning, TEXT("vr: opaque HUD material missing - falling back to the translucent board material"));
-		HudParentMaterial = BoardParent;
-	}
+	// The translucent board material (the panel's): the texture's alpha makes the
+	// ground see-through and the letters solid (RedrawHud writes premultiplied colour).
+	UMaterialInterface* HudParentMaterial = BoardParent;
 	UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(HudParentMaterial, State.Owner);
 	Material->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.f, 1.f, 1.f, 1.f));
 	Material->SetTextureParameterValue(TEXT("Tex"), HudTexture);
@@ -678,6 +775,7 @@ void TickHud(const FBveFeatureState& State)
 		}
 	}
 	FString Text;
+	HudFields = FHudFields();
 	if (bLearnMode)
 	{
 		// Learn mode owns the board while it runs (the machinery is below, with the
@@ -697,6 +795,25 @@ void TickHud(const FBveFeatureState& State)
 	}
 	else
 	{
+		HudFields.bValid = true;
+		HudFields.SpeedKmh = Hud.speedKmh;
+		HudFields.TimeSec = Hud.timeMs / 1000;
+		HudFields.bLimit = (Hud.flags & blf::HUD_LIMIT) != 0;
+		HudFields.LimitKmh = Hud.speedLimitKmh;
+		HudFields.bNextLimit = (Hud.flags & blf::HUD_NEXT_LIMIT) != 0;
+		HudFields.NextLimitKmh = Hud.nextLimitKmh;
+		HudFields.NextLimitDistM = Hud.nextLimitDistM;
+		HudFields.bNextStop = (Hud.flags & blf::HUD_NEXT_STOP) != 0;
+		HudFields.Station = FString(UTF8_TO_TCHAR(Hud.station));
+		HudFields.NextStopDistM = Hud.nextStopDistM;
+		HudFields.bStopTimes = (Hud.flags & blf::HUD_STOP_TIMES) != 0;
+		HudFields.ArrSec = Hud.arrSec;
+		HudFields.DepSec = Hud.depSec;
+		if (Hud.flags & blf::HUD_AFTER)
+		{
+			HudFields.AfterStation = FString(UTF8_TO_TCHAR(Hud.afterStation));
+			HudFields.AfterArrSec = Hud.afterArrSec;
+		}
 		Text = FString::Printf(TEXT("%.0f km/h    %s"), Hud.speedKmh, *HudClock(Hud.timeMs / 1000));
 		if (Hud.flags & blf::HUD_NEXT_STOP)
 		{
