@@ -539,7 +539,7 @@ void RedrawHud(UObject* /*WorldContext*/)
 	SetBkMode(Dc, TRANSPARENT);
 	auto DrawLine = [&](const FString& Line, int32 X, int32 Y, int32 Size, COLORREF Colour, bool bBold)
 	{
-		HFONT Font = CreateFontW(-Size, 0, 0, 0, bBold ? FW_BOLD : FW_NORMAL, FALSE, FALSE, FALSE,
+		HFONT Font = CreateFontW(-Size, 0, 0, 0, bBold ? FW_BOLD : FW_NORMAL, 0, 0, 0,
 			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
 			DEFAULT_PITCH | FF_DONTCARE, L"Yu Gothic UI");
 		HGDIOBJ OldFont = SelectObject(Dc, Font);
