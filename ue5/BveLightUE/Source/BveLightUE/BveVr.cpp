@@ -678,8 +678,18 @@ void RedrawHud(UObject* /*WorldContext*/)
 		UE_LOG(LogBveVr, Display, TEXT("vr: instrument HUD drawn with GDI (%dx%d, %d lines)"),
 			kHudTexW, kHudTexH, Lines.Num());
 	}
-	FUpdateTextureRegion2D Region(0, 0, 0, 0, kHudTexW, kHudTexH);
-	HudTexture->UpdateTextureRegions(0, 1, &Region, kHudTexW * 4, 4, Pixels.GetData());
+	// UpdateTextureRegions is async: the region and the pixels must outlive the call,
+	// so hand over heap copies and free them in the cleanup callback. (A stack region
+	// here crashed the render thread with a garbage DestX.)
+	FUpdateTextureRegion2D* Region = new FUpdateTextureRegion2D(0, 0, 0, 0, kHudTexW, kHudTexH);
+	uint8* Upload = new uint8[Pixels.Num()];
+	FMemory::Memcpy(Upload, Pixels.GetData(), Pixels.Num());
+	HudTexture->UpdateTextureRegions(0, 1, Region, kHudTexW * 4, 4, Upload,
+		[](uint8* Data, const FUpdateTextureRegion2D* Regions)
+		{
+			delete[] Data;
+			delete Regions;
+		});
 }
 
 void SetupHud(FBveFeatureState& State)
